@@ -1,0 +1,3047 @@
+extends Node2D
+
+var escena_nota = preload("res://nota.tscn")
+const RankingMgr = preload("res://ranking_manager.gd")
+const VideoMgr = preload("res://video_manager.gd")
+const EntradaMgr = preload("res://entrada_juego.gd")
+const NetMgr = preload("res://net_manager.gd")
+const PerfilMgr = preload("res://perfil_manager.gd")
+
+@export_global_file("*.osz") var archivo_osz: String = ""
+
+var notas_pendientes = []
+var escala_campo: float = 1.0
+var margen_campo: Vector2 = Vector2.ZERO
+var radio_escalado: float = 36.0
+var tiempo_preempt: float = 1.0
+var lead_in_mapa: float = 2.0
+var rect_campo: Rect2 = Rect2()
+var contenedor_notas: Node2D
+var fondo_sprite: Sprite2D
+var video_manager: VideoMgr
+var video_player: VideoStreamPlayer
+var video_player_nativo: VideoStreamPlayer
+var video_activo: bool = false
+var video_es_nativo: bool = false
+var video_pendiente: Dictionary = {}
+var lbl_estado_video: Label
+
+var combo_actual: int = 0
+var max_combo: int = 0
+var puntuacion: int = 0
+var conteo_300: int = 0
+var conteo_100: int = 0
+var conteo_50: int = 0
+var conteo_miss: int = 0
+var multiplicador_dificultad: float = 3.0
+var tiempo_fin_mapa: float = 0.0
+var tiempo_jugado_seg: float = 0.0
+var partida_terminada: bool = false
+var valor_base_acumulado: float = 0.0
+var total_objetos_mapa: int = 0
+var objetos_resueltos: int = 0
+var jugando: bool = false
+var musica_iniciada: bool = false
+var tiempo_espera: float = 0.0
+
+var biblioteca_mapas = []
+var indice_mapa_sel: int = -1
+var indice_dif_sel: int = 0
+var ruta_audio_preview: String = ""
+var tiempo_preview_seg: float = 0.0
+var retomar_preview: bool = false
+
+var pool_hitsounds: Array[AudioStreamPlayer] = []
+var idx_hitsound: int = 0
+var hitsound_sintetico: AudioStreamWAV
+
+var skin_manager: SkinManager
+var cursor_osu: CursorOsu
+var ranking_manager: RankingMgr
+var perfil_manager: Node
+
+var capa_ui: CanvasLayer
+var hud_juego: Control
+var lbl_hud_score: Label
+var lbl_hud_acc: Label
+var lbl_hud_tiempo: Label
+var lbl_hud_combo: Label
+
+var panel_menu_principal: Control
+var panel_opciones: Control
+var panel_resultados: Control
+var panel_ranking: Control
+var panel_selector: Control
+var btn_volver: Button
+var lbl_fps: Label
+var lbl_preparate: Label
+var lbl_titulo_sel: Label
+var lbl_info_sel: Label
+var lbl_skin_menu: Label
+var lbl_logo_titulo: Label
+var boton_jugar: Button
+var lista_canciones_vbox: VBoxContainer
+var dialogo_archivo: FileDialog
+var dialogo_skin: FileDialog
+var ventana_osu: Control
+var selector_skin: OptionButton
+
+var lbl_res_titulo: Label
+var lbl_res_rango: Label
+var lbl_res_score: Label
+var lbl_res_acc: Label
+var lbl_res_combo: Label
+var lbl_res_tiempo: Label
+var lbl_res_conteos: Label
+var lista_res_ranking: VBoxContainer
+
+var lbl_rank_stats: Label
+var lista_rank_vbox: VBoxContainer
+var btn_rank_modo_mapa: Button
+var btn_rank_modo_todos: Button
+var rank_ver_todos: bool = false
+
+# --- Multijugador local / LAN ---
+var entrada: Node
+var red: Node
+var panel_multijugador: Control
+var lbl_mj_estado: Label
+var lbl_mj_ip: Label
+var campo_mj_ip: LineEdit
+var lista_mj_jugadores: VBoxContainer
+var btn_mj_host: Button
+var btn_mj_unir: Button
+var btn_mj_salir: Button
+var btn_mj_iniciar: Button
+var lbl_hud_mj: Label
+var panel_hud_mj: PanelContainer
+var lista_hud_mj: VBoxContainer
+var lbl_hud_mj_titulo: Label
+var lbl_mj_perfil: Label
+var panel_perfiles: Control
+var lista_perfiles_vbox: VBoxContainer
+var lbl_perfil_menu: Label
+var avatar_perfil_menu: TextureRect
+var dialogo_foto: FileDialog
+var _perfil_para_foto: String = ""
+var modo_local: bool = false
+var jugadores_locales: int = 1
+var _mj_ultimo_envio: float = 0.0
+var _mj_ultimo_score: int = -1
+var _mj_ultimo_combo: int = -1
+var _mj_ultima_acc: float = -1.0
+var _mj_tiempo_inicio_ms: int = 0
+var _mj_mapa_ya_cargado: bool = false
+var _mj_esperando_inicio: bool = false
+var _mj_mapa_pendiente: Dictionary = {}
+var _mj_ultimo_refresco_hud: float = 0.0
+
+var colores_combo = [
+	Color(0.20, 0.65, 1.00),
+	Color(1.00, 0.35, 0.55),
+	Color(0.30, 0.85, 0.45),
+	Color(0.95, 0.65, 0.15)
+]
+
+func _ready():
+	DirAccess.make_dir_recursive_absolute("user://mapas")
+	forzar_horizontal()
+	
+	skin_manager = SkinManager.new()
+	add_child(skin_manager)
+	skin_manager.skin_cambiada.connect(aplicar_configuracion_visual)
+	skin_manager.config_cambiada.connect(aplicar_configuracion_visual)
+	
+	ranking_manager = RankingMgr.new()
+	add_child(ranking_manager)
+	
+	perfil_manager = PerfilMgr.new()
+	add_child(perfil_manager)
+	perfil_manager.perfil_cambiado.connect(_on_perfil_cambiado)
+	perfil_manager.perfiles_actualizados.connect(_refrescar_panel_perfiles)
+	
+	video_manager = VideoMgr.new()
+	add_child(video_manager)
+	video_manager.conversion_terminada.connect(_on_video_convertido)
+	
+	entrada = EntradaMgr.new()
+	add_child(entrada)
+	configurar_jugadores_locales(1)
+	
+	red = NetMgr.new()
+	add_child(red)
+	red.jugadores_cambiados.connect(_refrescar_panel_multijugador)
+	red.estado_cambiado.connect(_refrescar_panel_multijugador)
+	red.puntajes_actualizados.connect(_refrescar_hud_multijugador)
+	red.partida_preparar.connect(_on_red_partida_preparar)
+	red.partida_iniciada.connect(_on_red_partida_iniciada)
+	red.partida_terminada.connect(_on_red_partida_terminada)
+	
+	fondo_sprite = Sprite2D.new()
+	fondo_sprite.z_index = -10
+	add_child(fondo_sprite)
+	
+	video_player = video_manager.crear_reproductor()
+	add_child(video_player)
+	video_player_nativo = video_manager.crear_reproductor_nativo()
+	add_child(video_player_nativo)
+	
+	contenedor_notas = Node2D.new()
+	add_child(contenedor_notas)
+	$Label.visible = false
+	
+	get_tree().root.size_changed.connect(calcular_area_4_3)
+	crear_hitsound_sintetico()
+	calcular_area_4_3()
+	crear_interfaz_osu()
+	
+	cursor_osu = CursorOsu.new()
+	add_child(cursor_osu)
+	
+	aplicar_configuracion_visual()
+	
+	if archivo_osz != "":
+		importar_paquetes_osz(PackedStringArray([ProjectSettings.globalize_path(archivo_osz)]))
+		mostrar_selector_canciones()
+	else:
+		escanear_biblioteca()
+
+func es_movil() -> bool:
+	return OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()
+
+func forzar_horizontal():
+	if not OS.has_feature("mobile"):
+		return
+	DisplayServer.screen_set_orientation(DisplayServer.SCREEN_LANDSCAPE)
+
+func configurar_jugadores_locales(_cantidad: int = 1):
+	modo_local = false
+	jugadores_locales = 1
+	if entrada != null:
+		entrada.configurar_jugadores([{"id": 0, "teclas": EntradaMgr.TECLAS_J1, "zona": Rect2()}])
+	if panel_hud_mj != null:
+		panel_hud_mj.visible = false
+
+func crear_hitsound_sintetico():
+	var freq_muestreo = 44100
+	var muestras = int(freq_muestreo * 0.045)
+	var datos = PackedByteArray()
+	datos.resize(muestras * 2)
+	for i in range(muestras):
+		var t = float(i) / float(freq_muestreo)
+		var env = exp(-t * 95.0)
+		var onda = sin(TAU * (180.0 + 520.0 * exp(-t * 140.0)) * t) * env
+		var valor = int(clamp(onda, -1.0, 1.0) * 24000.0)
+		datos.encode_s16(i * 2, valor)
+		
+	var wav = AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = freq_muestreo
+	wav.data = datos
+	hitsound_sintetico = wav
+	
+	for i in range(4):
+		var p = AudioStreamPlayer.new()
+		p.stream = hitsound_sintetico
+		p.volume_db = -4.0
+		add_child(p)
+		pool_hitsounds.append(p)
+
+func aplicar_configuracion_visual():
+	if skin_manager == null:
+		return
+	var brillo = clamp(1.0 - skin_manager.opacidad_fondo, 0.0, 1.0)
+	if fondo_sprite != null:
+		fondo_sprite.modulate = Color(brillo, brillo, brillo, 1.0)
+	if video_player != null:
+		video_player.modulate = Color(brillo, brillo, brillo, 1.0)
+	if video_player_nativo != null:
+		video_player_nativo.modulate = Color(brillo, brillo, brillo, 1.0)
+	if lbl_fps != null:
+		lbl_fps.visible = skin_manager.mostrar_fps
+	colores_combo = skin_manager.colores_combo.duplicate()
+	
+	var stream_hs: AudioStream = skin_manager.hitsound_normal if skin_manager.hitsound_normal != null else hitsound_sintetico
+	var db_hs = -80.0 if skin_manager.volumen_efectos <= 0.01 else linear_to_db(skin_manager.volumen_efectos)
+	for p in pool_hitsounds:
+		p.stream = stream_hs
+		p.volume_db = db_hs
+		
+	var db_mus = -80.0 if skin_manager.volumen_musica <= 0.01 else linear_to_db(skin_manager.volumen_musica)
+	$AudioStreamPlayer.volume_db = db_mus
+	
+	if lbl_skin_menu != null:
+		lbl_skin_menu.text = "Skin activa: %s" % skin_manager.skin_activa
+	queue_redraw()
+
+func reproducir_hitsound():
+	if pool_hitsounds.is_empty():
+		return
+	pool_hitsounds[idx_hitsound].play()
+	idx_hitsound = (idx_hitsound + 1) % pool_hitsounds.size()
+
+func crear_estilo_tarjeta(color_fondo: Color, color_borde: Color) -> StyleBoxFlat:
+	var sb = StyleBoxFlat.new()
+	sb.bg_color = color_fondo
+	sb.border_color = color_borde
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(8)
+	sb.set_content_margin_all(12)
+	return sb
+
+func crear_interfaz_osu():
+	capa_ui = CanvasLayer.new()
+	add_child(capa_ui)
+	
+	btn_volver = Button.new()
+	btn_volver.text = "← Salir (Esc)"
+	btn_volver.z_index = 20
+	btn_volver.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	btn_volver.offset_left = 15
+	btn_volver.offset_top = 15
+	btn_volver.offset_right = 135
+	btn_volver.offset_bottom = 48
+	btn_volver.visible = false
+	btn_volver.pressed.connect(volver_al_menu)
+	capa_ui.add_child(btn_volver)
+	
+	construir_hud_juego()
+	
+	lbl_fps = Label.new()
+	lbl_fps.text = "60 FPS"
+	lbl_fps.z_index = 20
+	lbl_fps.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl_fps.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	lbl_fps.offset_left = -120
+	lbl_fps.offset_top = -34
+	lbl_fps.offset_right = -14
+	lbl_fps.offset_bottom = -10
+	capa_ui.add_child(lbl_fps)
+	
+	lbl_preparate = Label.new()
+	lbl_preparate.text = "Prepárate..."
+	lbl_preparate.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_preparate.add_theme_font_size_override("font_size", 28)
+	lbl_preparate.set_anchors_preset(Control.PRESET_CENTER)
+	lbl_preparate.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	lbl_preparate.grow_vertical = Control.GROW_DIRECTION_BOTH
+	lbl_preparate.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl_preparate.visible = false
+	capa_ui.add_child(lbl_preparate)
+	
+	lbl_estado_video = Label.new()
+	lbl_estado_video.text = ""
+	lbl_estado_video.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_estado_video.add_theme_font_size_override("font_size", 16)
+	lbl_estado_video.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	lbl_estado_video.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	lbl_estado_video.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	lbl_estado_video.offset_bottom = -18
+	lbl_estado_video.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl_estado_video.modulate = Color(0.75, 0.85, 1.0)
+	lbl_estado_video.visible = false
+	capa_ui.add_child(lbl_estado_video)
+	
+	panel_selector = Control.new()
+	panel_selector.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_selector.visible = false
+	capa_ui.add_child(panel_selector)
+	
+	var margen = MarginContainer.new()
+	margen.set_anchors_preset(Control.PRESET_FULL_RECT)
+	margen.add_theme_constant_override("margin_left", 24)
+	margen.add_theme_constant_override("margin_right", 24)
+	margen.add_theme_constant_override("margin_top", 24)
+	margen.add_theme_constant_override("margin_bottom", 42)
+	panel_selector.add_child(margen)
+	
+	var hbox = HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 24)
+	margen.add_child(hbox)
+	
+	var panel_izq = PanelContainer.new()
+	panel_izq.custom_minimum_size = Vector2(310, 0)
+	panel_izq.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.08, 0.09, 0.13, 0.86), Color(0.3, 0.65, 1.0, 0.5)))
+	hbox.add_child(panel_izq)
+	
+	var vbox_izq = VBoxContainer.new()
+	vbox_izq.add_theme_constant_override("separation", 12)
+	panel_izq.add_child(vbox_izq)
+	
+	var barra_nav = HBoxContainer.new()
+	barra_nav.add_theme_constant_override("separation", 8)
+	vbox_izq.add_child(barra_nav)
+	
+	var btn_menu_inicio = Button.new()
+	btn_menu_inicio.text = "← Menú"
+	btn_menu_inicio.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_menu_inicio.pressed.connect(mostrar_menu_principal)
+	barra_nav.add_child(btn_menu_inicio)
+	
+	var btn_opciones_sel = Button.new()
+	btn_opciones_sel.text = "Opciones"
+	btn_opciones_sel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_opciones_sel.pressed.connect(mostrar_opciones)
+	barra_nav.add_child(btn_opciones_sel)
+	
+	var btn_ranking_sel = Button.new()
+	btn_ranking_sel.text = "Ranking"
+	btn_ranking_sel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_ranking_sel.pressed.connect(func(): mostrar_ranking(false))
+	barra_nav.add_child(btn_ranking_sel)
+	
+	lbl_titulo_sel = Label.new()
+	lbl_titulo_sel.text = "Sin mapas aún"
+	lbl_titulo_sel.add_theme_font_size_override("font_size", 20)
+	lbl_titulo_sel.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox_izq.add_child(lbl_titulo_sel)
+	
+	lbl_info_sel = Label.new()
+	lbl_info_sel.text = "Usa 'Importar .osz...' o 'Descargar mapas online' para añadir canciones."
+	lbl_info_sel.modulate = Color(0.8, 0.85, 0.95)
+	lbl_info_sel.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_info_sel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vbox_izq.add_child(lbl_info_sel)
+	
+	var btn_importar = Button.new()
+	btn_importar.text = "+ Importar mapas (.osz)..."
+	btn_importar.custom_minimum_size = Vector2(0, 40)
+	btn_importar.pressed.connect(func():
+		if cursor_osu != null:
+			cursor_osu.establecer_pausado(true)
+		dialogo_archivo.popup_centered()
+	)
+	vbox_izq.add_child(btn_importar)
+	
+	var btn_osu_web = Button.new()
+	btn_osu_web.text = "Descargar mapas online"
+	btn_osu_web.custom_minimum_size = Vector2(0, 40)
+	btn_osu_web.pressed.connect(func():
+		if ventana_osu != null:
+			ventana_osu.visible = true
+	)
+	vbox_izq.add_child(btn_osu_web)
+	
+	boton_jugar = Button.new()
+	boton_jugar.text = "¡JUGAR!"
+	boton_jugar.custom_minimum_size = Vector2(0, 52)
+	boton_jugar.disabled = true
+	boton_jugar.pressed.connect(_on_jugar_presionado)
+	vbox_izq.add_child(boton_jugar)
+	
+	var scroll = ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	hbox.add_child(scroll)
+	
+	lista_canciones_vbox = VBoxContainer.new()
+	lista_canciones_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lista_canciones_vbox.add_theme_constant_override("separation", 10)
+	scroll.add_child(lista_canciones_vbox)
+	
+	construir_menu_principal()
+	construir_panel_opciones()
+	construir_panel_resultados()
+	construir_panel_ranking()
+	construir_panel_multijugador()
+	construir_panel_perfiles()
+	
+	dialogo_archivo = FileDialog.new()
+	dialogo_archivo.file_mode = FileDialog.FILE_MODE_OPEN_FILES
+	dialogo_archivo.access = FileDialog.ACCESS_USERDATA if es_movil() else FileDialog.ACCESS_FILESYSTEM
+	dialogo_archivo.filters = PackedStringArray(["*.osz ; Paquetes de mapas osu!"])
+	dialogo_archivo.size = Vector2i(660, 400)
+	dialogo_archivo.files_selected.connect(importar_paquetes_osz)
+	dialogo_archivo.canceled.connect(func():
+		if cursor_osu != null:
+			cursor_osu.establecer_pausado(false)
+			cursor_osu.reafirmar_estado()
+	)
+	dialogo_archivo.visibility_changed.connect(func():
+		if not dialogo_archivo.visible and cursor_osu != null:
+			cursor_osu.establecer_pausado(false)
+			cursor_osu.reafirmar_estado()
+	)
+	capa_ui.add_child(dialogo_archivo)
+	
+	dialogo_skin = FileDialog.new()
+	dialogo_skin.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	dialogo_skin.access = FileDialog.ACCESS_USERDATA if es_movil() else FileDialog.ACCESS_FILESYSTEM
+	dialogo_skin.filters = PackedStringArray(["*.osk ; Skins de osu!"])
+	dialogo_skin.size = Vector2i(660, 400)
+	dialogo_skin.file_selected.connect(_on_skin_importada)
+	dialogo_skin.canceled.connect(func():
+		if cursor_osu != null:
+			cursor_osu.establecer_pausado(false)
+			cursor_osu.reafirmar_estado()
+	)
+	dialogo_skin.visibility_changed.connect(func():
+		if not dialogo_skin.visible and cursor_osu != null:
+			cursor_osu.establecer_pausado(false)
+			cursor_osu.reafirmar_estado()
+	)
+	capa_ui.add_child(dialogo_skin)
+	
+	dialogo_foto = FileDialog.new()
+	dialogo_foto.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	dialogo_foto.access = FileDialog.ACCESS_USERDATA if es_movil() else FileDialog.ACCESS_FILESYSTEM
+	dialogo_foto.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp, *.bmp ; Imágenes"])
+	dialogo_foto.size = Vector2i(900, 560)
+	# El diálogo nativo depende del portal del escritorio y en varias distros
+	# no abre (o no devuelve rutas reales). Usamos siempre el FileDialog propio,
+	# que con ACCESS_FILESYSTEM navega por todo el disco.
+	dialogo_foto.use_native_dialog = false
+	dialogo_foto.title = "Elegir foto de perfil"
+	dialogo_foto.ok_button_text = "Usar esta imagen"
+	dialogo_foto.cancel_button_text = "Cancelar"
+	dialogo_foto.file_selected.connect(_on_foto_seleccionada)
+	dialogo_foto.canceled.connect(func():
+		if cursor_osu != null:
+			cursor_osu.establecer_pausado(false)
+			cursor_osu.reafirmar_estado()
+	)
+	dialogo_foto.visibility_changed.connect(func():
+		if not dialogo_foto.visible and cursor_osu != null:
+			cursor_osu.establecer_pausado(false)
+			cursor_osu.reafirmar_estado()
+	)
+	capa_ui.add_child(dialogo_foto)
+	
+	if ResourceLoader.exists("res://osu_oficial.gd"):
+		ventana_osu = load("res://osu_oficial.gd").new()
+		ventana_osu.mapa_descargado.connect(escanear_biblioteca)
+		capa_ui.add_child(ventana_osu)
+
+func construir_menu_principal():
+	panel_menu_principal = Control.new()
+	panel_menu_principal.set_anchors_preset(Control.PRESET_FULL_RECT)
+	capa_ui.add_child(panel_menu_principal)
+	
+	var fondo_grad = ColorRect.new()
+	fondo_grad.color = Color(0.04, 0.05, 0.09, 0.55)
+	fondo_grad.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_menu_principal.add_child(fondo_grad)
+	
+	var centro = CenterContainer.new()
+	centro.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_menu_principal.add_child(centro)
+	
+	var tarjeta_menu = PanelContainer.new()
+	tarjeta_menu.custom_minimum_size = Vector2(420, 0)
+	tarjeta_menu.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.07, 0.08, 0.13, 0.90), Color(0.35, 0.78, 1.0, 0.75)))
+	centro.add_child(tarjeta_menu)
+	
+	var margen_m = MarginContainer.new()
+	margen_m.add_theme_constant_override("margin_left", 28)
+	margen_m.add_theme_constant_override("margin_right", 28)
+	margen_m.add_theme_constant_override("margin_top", 26)
+	margen_m.add_theme_constant_override("margin_bottom", 26)
+	tarjeta_menu.add_child(margen_m)
+	
+	var vbox = VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 14)
+	margen_m.add_child(vbox)
+	
+	lbl_logo_titulo = Label.new()
+	lbl_logo_titulo.text = "BEATPULSE"
+	lbl_logo_titulo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_logo_titulo.add_theme_font_size_override("font_size", 42)
+	lbl_logo_titulo.modulate = Color(0.45, 0.88, 1.0)
+	vbox.add_child(lbl_logo_titulo)
+	
+	var lbl_sub = Label.new()
+	lbl_sub.text = "Juego rítmico compatible con mapas (.osz) y skins (.osk) de osu!"
+	lbl_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_sub.modulate = Color(0.8, 0.86, 0.95)
+	vbox.add_child(lbl_sub)
+	
+	var sep = HSeparator.new()
+	vbox.add_child(sep)
+	
+	var btn_jugar_menu = Button.new()
+	btn_jugar_menu.text = "▶   Jugar"
+	btn_jugar_menu.custom_minimum_size = Vector2(0, 52)
+	btn_jugar_menu.add_theme_font_size_override("font_size", 20)
+	btn_jugar_menu.pressed.connect(mostrar_selector_canciones)
+	vbox.add_child(btn_jugar_menu)
+	
+	var btn_opciones_menu = Button.new()
+	btn_opciones_menu.text = "⚙   Opciones Gráficas y Skins"
+	btn_opciones_menu.custom_minimum_size = Vector2(0, 46)
+	btn_opciones_menu.pressed.connect(mostrar_opciones)
+	vbox.add_child(btn_opciones_menu)
+	
+	var btn_descargar_menu = Button.new()
+	btn_descargar_menu.text = "⬇   Descargar Mapas Online"
+	btn_descargar_menu.custom_minimum_size = Vector2(0, 46)
+	btn_descargar_menu.pressed.connect(func():
+		if ventana_osu != null:
+			ventana_osu.visible = true
+	)
+	vbox.add_child(btn_descargar_menu)
+	
+	var btn_ranking_menu = Button.new()
+	btn_ranking_menu.text = "★   Ranking Local y Estadísticas"
+	btn_ranking_menu.custom_minimum_size = Vector2(0, 46)
+	btn_ranking_menu.pressed.connect(func(): mostrar_ranking(true))
+	vbox.add_child(btn_ranking_menu)
+	
+	var btn_mj_menu = Button.new()
+	btn_mj_menu.text = "👥   Multijugador"
+	btn_mj_menu.custom_minimum_size = Vector2(0, 46)
+	btn_mj_menu.pressed.connect(mostrar_multijugador)
+	vbox.add_child(btn_mj_menu)
+	
+	var btn_perfiles_menu = Button.new()
+	btn_perfiles_menu.text = "👤   Perfiles"
+	btn_perfiles_menu.custom_minimum_size = Vector2(0, 46)
+	btn_perfiles_menu.pressed.connect(mostrar_perfiles)
+	vbox.add_child(btn_perfiles_menu)
+	
+	if not OS.has_feature("web") and not es_movil():
+		var btn_salir = Button.new()
+		btn_salir.text = "Salir"
+		btn_salir.custom_minimum_size = Vector2(0, 40)
+		btn_salir.pressed.connect(func(): get_tree().quit())
+		vbox.add_child(btn_salir)
+		
+	lbl_skin_menu = Label.new()
+	lbl_skin_menu.text = "Skin activa: Default"
+	lbl_skin_menu.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_skin_menu.modulate = Color(0.65, 0.75, 0.90)
+	vbox.add_child(lbl_skin_menu)
+	
+	var fila_perfil_menu = HBoxContainer.new()
+	fila_perfil_menu.alignment = BoxContainer.ALIGNMENT_CENTER
+	fila_perfil_menu.add_theme_constant_override("separation", 8)
+	vbox.add_child(fila_perfil_menu)
+	
+	avatar_perfil_menu = TextureRect.new()
+	avatar_perfil_menu.custom_minimum_size = Vector2(28, 28)
+	avatar_perfil_menu.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	avatar_perfil_menu.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	avatar_perfil_menu.texture = _textura_avatar_activo()
+	fila_perfil_menu.add_child(avatar_perfil_menu)
+	
+	lbl_perfil_menu = Label.new()
+	lbl_perfil_menu.text = "Perfil: %s" % perfil_manager.nombre_activo()
+	lbl_perfil_menu.modulate = Color(0.75, 0.85, 1.0)
+	fila_perfil_menu.add_child(lbl_perfil_menu)
+
+func construir_panel_opciones():
+	panel_opciones = Control.new()
+	panel_opciones.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_opciones.visible = false
+	capa_ui.add_child(panel_opciones)
+	
+	var fondo_osc = ColorRect.new()
+	fondo_osc.color = Color(0.0, 0.0, 0.0, 0.72)
+	fondo_osc.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_opciones.add_child(fondo_osc)
+	
+	var centro = CenterContainer.new()
+	centro.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_opciones.add_child(centro)
+	
+	var panel = PanelContainer.new()
+	panel.custom_minimum_size = Vector2(560, 480)
+	panel.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.08, 0.09, 0.14, 0.95), Color(0.35, 0.78, 1.0, 0.7)))
+	centro.add_child(panel)
+	
+	var margen = MarginContainer.new()
+	margen.add_theme_constant_override("margin_left", 22)
+	margen.add_theme_constant_override("margin_right", 22)
+	margen.add_theme_constant_override("margin_top", 18)
+	margen.add_theme_constant_override("margin_bottom", 18)
+	panel.add_child(margen)
+	
+	var vbox_root = VBoxContainer.new()
+	vbox_root.add_theme_constant_override("separation", 12)
+	margen.add_child(vbox_root)
+	
+	var barra_sup = HBoxContainer.new()
+	vbox_root.add_child(barra_sup)
+	
+	var titulo = Label.new()
+	titulo.text = "Opciones Gráficas y Skins de osu!"
+	titulo.add_theme_font_size_override("font_size", 22)
+	titulo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	barra_sup.add_child(titulo)
+	
+	var btn_cerrar = Button.new()
+	btn_cerrar.text = "Cerrar (Esc)"
+	btn_cerrar.pressed.connect(func(): panel_opciones.visible = false)
+	barra_sup.add_child(btn_cerrar)
+	
+	var scroll = ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vbox_root.add_child(scroll)
+	
+	var lista = VBoxContainer.new()
+	lista.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lista.add_theme_constant_override("separation", 12)
+	scroll.add_child(lista)
+	
+	# --- Sección Skin ---
+	var lbl_sec_skin = Label.new()
+	lbl_sec_skin.text = "Skin (Compatible con .osk de osu!)"
+	lbl_sec_skin.modulate = Color(0.45, 0.88, 1.0)
+	lista.add_child(lbl_sec_skin)
+	
+	var fila_skin = HBoxContainer.new()
+	fila_skin.add_theme_constant_override("separation", 10)
+	lista.add_child(fila_skin)
+	
+	selector_skin = OptionButton.new()
+	selector_skin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	selector_skin.item_selected.connect(func(idx: int):
+		var nombre = selector_skin.get_item_text(idx)
+		skin_manager.cargar_skin(nombre)
+		skin_manager.guardar_config()
+	)
+	fila_skin.add_child(selector_skin)
+	
+	var btn_imp_skin = Button.new()
+	btn_imp_skin.text = "+ Importar .osk..."
+	btn_imp_skin.pressed.connect(func():
+		if cursor_osu != null:
+			cursor_osu.establecer_pausado(true)
+		dialogo_skin.popup_centered()
+	)
+	fila_skin.add_child(btn_imp_skin)
+	_refrescar_selector_skins()
+	
+	lista.add_child(HSeparator.new())
+	
+	# --- Sección Cursor ---
+	var lbl_sec_cur = Label.new()
+	lbl_sec_cur.text = "Cursor"
+	lbl_sec_cur.modulate = Color(0.45, 0.88, 1.0)
+	lista.add_child(lbl_sec_cur)
+	
+	_agregar_slider_opcion(lista, "Tamaño del cursor", 0.5, 2.0, 0.05, skin_manager.tamano_cursor, func(v: float): return "%.2fx" % v, func(v: float):
+		skin_manager.tamano_cursor = v
+		skin_manager.guardar_config()
+	)
+	_agregar_toggle_opcion(lista, "Estela del cursor", skin_manager.estela_cursor, func(on: bool):
+		skin_manager.estela_cursor = on
+		skin_manager.guardar_config()
+	)
+	_agregar_toggle_opcion(lista, "Rotar cursor", skin_manager.rotar_cursor, func(on: bool):
+		skin_manager.rotar_cursor = on
+		skin_manager.guardar_config()
+	)
+	_agregar_toggle_opcion(lista, "Expandir cursor al hacer clic", skin_manager.expandir_cursor, func(on: bool):
+		skin_manager.expandir_cursor = on
+		skin_manager.guardar_config()
+	)
+	
+	lista.add_child(HSeparator.new())
+	
+	# --- Sección Gráficos ---
+	var lbl_sec_graf = Label.new()
+	lbl_sec_graf.text = "Gráficos"
+	lbl_sec_graf.modulate = Color(0.45, 0.88, 1.0)
+	lista.add_child(lbl_sec_graf)
+	
+	_agregar_slider_opcion(lista, "Oscurecer fondo", 0.0, 1.0, 0.02, skin_manager.opacidad_fondo, func(v: float): return "%d%%" % int(round(v * 100.0)), func(v: float):
+		skin_manager.opacidad_fondo = v
+		skin_manager.guardar_config()
+	)
+	_agregar_toggle_opcion(lista, "Mostrar borde del área de juego (4:3)", skin_manager.mostrar_borde_campo, func(on: bool):
+		skin_manager.mostrar_borde_campo = on
+		skin_manager.guardar_config()
+	)
+	_agregar_toggle_opcion(lista, "Mostrar contador de FPS", skin_manager.mostrar_fps, func(on: bool):
+		skin_manager.mostrar_fps = on
+		skin_manager.guardar_config()
+	)
+	_agregar_toggle_opcion(lista, "Reproducir videos de los mapas", skin_manager.mostrar_videos, func(on: bool):
+		skin_manager.mostrar_videos = on
+		skin_manager.guardar_config()
+		if not on:
+			detener_video()
+		elif indice_mapa_sel >= 0 and indice_mapa_sel < biblioteca_mapas.size():
+			var m = biblioteca_mapas[indice_mapa_sel]
+			cargar_fondo_desde_osz(m["ruta"], m["dificultades"][indice_dif_sel]["archivo"])
+	)
+	if not OS.has_feature("web") and not OS.has_feature("android") and not OS.has_feature("ios"):
+		_agregar_toggle_opcion(lista, "Pantalla completa", skin_manager.pantalla_completa, func(on: bool):
+			skin_manager.pantalla_completa = on
+			skin_manager.guardar_config()
+		)
+		
+	lista.add_child(HSeparator.new())
+	
+	# --- Sección Audio ---
+	var lbl_sec_aud = Label.new()
+	lbl_sec_aud.text = "Audio"
+	lbl_sec_aud.modulate = Color(0.45, 0.88, 1.0)
+	lista.add_child(lbl_sec_aud)
+	
+	_agregar_slider_opcion(lista, "Volumen de música", 0.0, 1.0, 0.02, skin_manager.volumen_musica, func(v: float): return "%d%%" % int(round(v * 100.0)), func(v: float):
+		skin_manager.volumen_musica = v
+		skin_manager.guardar_config()
+	)
+	_agregar_slider_opcion(lista, "Volumen de hitsounds", 0.0, 1.0, 0.02, skin_manager.volumen_efectos, func(v: float): return "%d%%" % int(round(v * 100.0)), func(v: float):
+		skin_manager.volumen_efectos = v
+		skin_manager.guardar_config()
+	)
+
+func _agregar_slider_opcion(padre: VBoxContainer, texto: String, v_min: float, v_max: float, paso: float, inicial: float, formateador: Callable, al_cambiar: Callable):
+	var fila = HBoxContainer.new()
+	fila.add_theme_constant_override("separation", 12)
+	padre.add_child(fila)
+	
+	var lbl = Label.new()
+	lbl.text = texto
+	lbl.custom_minimum_size = Vector2(210, 0)
+	fila.add_child(lbl)
+	
+	var slider = HSlider.new()
+	slider.min_value = v_min
+	slider.max_value = v_max
+	slider.step = paso
+	slider.value = inicial
+	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	fila.add_child(slider)
+	
+	var lbl_val = Label.new()
+	lbl_val.text = formateador.call(inicial)
+	lbl_val.custom_minimum_size = Vector2(56, 0)
+	lbl_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	fila.add_child(lbl_val)
+	
+	slider.value_changed.connect(func(v: float):
+		lbl_val.text = formateador.call(v)
+		al_cambiar.call(v)
+	)
+
+func _agregar_toggle_opcion(padre: VBoxContainer, texto: String, inicial: bool, al_cambiar: Callable):
+	var chk = CheckButton.new()
+	chk.text = texto
+	chk.button_pressed = inicial
+	chk.toggled.connect(al_cambiar)
+	padre.add_child(chk)
+
+func _refrescar_selector_skins():
+	if selector_skin == null or skin_manager == null:
+		return
+	selector_skin.clear()
+	var skins = skin_manager.escanear_skins()
+	var idx_sel = 0
+	for i in range(skins.size()):
+		selector_skin.add_item(skins[i])
+		if skins[i] == skin_manager.skin_activa:
+			idx_sel = i
+	selector_skin.select(idx_sel)
+
+func _on_skin_importada(ruta: String):
+	var nombre = skin_manager.importar_osk(ruta)
+	if nombre != "":
+		skin_manager.cargar_skin(nombre)
+		skin_manager.guardar_config()
+		_refrescar_selector_skins()
+
+func mostrar_menu_principal():
+	panel_menu_principal.visible = true
+	panel_selector.visible = false
+	panel_opciones.visible = false
+
+func mostrar_selector_canciones():
+	panel_menu_principal.visible = false
+	panel_selector.visible = true
+	panel_opciones.visible = false
+
+func mostrar_opciones():
+	_refrescar_selector_skins()
+	panel_opciones.visible = true
+
+# --- PEGA LA PARTE 2 DE juego.gd DEBAJO DE ESTA LÍNEA ---
+func importar_paquetes_osz(rutas: PackedStringArray):
+	var ultimo_importado = ""
+	for r in rutas:
+		var ruta_global = ProjectSettings.globalize_path(r)
+		var destino = "user://mapas/" + ruta_global.get_file()
+		var bytes = FileAccess.get_file_as_bytes(ruta_global)
+		if bytes.size() > 0:
+			var f = FileAccess.open(destino, FileAccess.WRITE)
+			if f != null:
+				f.store_buffer(bytes)
+				f.close()
+				ultimo_importado = destino
+	escanear_biblioteca(ultimo_importado)
+
+func escanear_biblioteca(seleccionar_ruta: String = ""):
+	biblioteca_mapas.clear()
+	var dir = DirAccess.open("user://mapas")
+	if dir != null:
+		dir.list_dir_begin()
+		var nombre = dir.get_next()
+		while nombre != "":
+			if not dir.current_is_dir() and nombre.to_lower().ends_with(".osz"):
+				var info = leer_metadatos_osz("user://mapas/" + nombre)
+				if info != null:
+					biblioteca_mapas.append(info)
+			nombre = dir.get_next()
+			
+	biblioteca_mapas.sort_custom(func(a, b): return a["titulo"].naturalnocasecmp_to(b["titulo"]) < 0)
+	
+	if biblioteca_mapas.is_empty():
+		indice_mapa_sel = -1
+		construir_lista_visual()
+		return
+		
+	var nuevo_idx = 0
+	if seleccionar_ruta != "":
+		for i in range(biblioteca_mapas.size()):
+			if biblioteca_mapas[i]["ruta"] == seleccionar_ruta:
+				nuevo_idx = i
+				break
+	elif indice_mapa_sel >= 0 and indice_mapa_sel < biblioteca_mapas.size():
+		nuevo_idx = indice_mapa_sel
+		
+	seleccionar_cancion(nuevo_idx, 0)
+
+func leer_metadatos_osz(ruta: String):
+	var zip = ZIPReader.new()
+	if zip.open(ruta) != OK:
+		return null
+		
+	var titulo = ruta.get_file().get_basename()
+	var artista = "Artista desconocido"
+	var creador = "Mapper"
+	var preview_ms = -1
+	var difs = []
+	
+	for archivo in zip.get_files():
+		if archivo.to_lower().ends_with(".osu"):
+			var texto = zip.read_file(archivo).get_string_from_utf8()
+			var version = archivo.get_file().get_basename()
+			var seccion = ""
+			var modo = 0
+			var notas = 0
+			var cs = 4.0
+			var ar = 5.0
+			
+			for linea_cruda in texto.split("\n"):
+				var linea = linea_cruda.strip_edges()
+				if linea.begins_with("[") and linea.ends_with("]"):
+					seccion = linea
+					continue
+				if seccion == "[General]":
+					if linea.begins_with("Mode:"):
+						modo = int(linea.split(":", true, 1)[1].strip_edges())
+					elif linea.begins_with("PreviewTime:"):
+						var pv = int(linea.split(":", true, 1)[1].strip_edges())
+						if pv >= 0:
+							preview_ms = pv
+				elif seccion == "[Metadata]":
+					if linea.begins_with("Title:"):
+						titulo = linea.split(":", true, 1)[1].strip_edges()
+					elif linea.begins_with("Artist:"):
+						artista = linea.split(":", true, 1)[1].strip_edges()
+					elif linea.begins_with("Creator:"):
+						creador = linea.split(":", true, 1)[1].strip_edges()
+					elif linea.begins_with("Version:"):
+						version = linea.split(":", true, 1)[1].strip_edges()
+				elif seccion == "[Difficulty]":
+					if linea.begins_with("CircleSize:"):
+						cs = float(linea.split(":", true, 1)[1])
+					elif linea.begins_with("ApproachRate:"):
+						ar = float(linea.split(":", true, 1)[1])
+				elif seccion == "[HitObjects]" and linea != "":
+					notas += 1
+					
+			if modo == 0:
+				difs.append({
+					"archivo": archivo,
+					"version": version,
+					"notas": notas,
+					"cs": cs,
+					"ar": ar
+				})
+				
+	zip.close()
+	if difs.is_empty():
+		return null
+		
+	difs.sort_custom(func(a, b): return a["notas"] < b["notas"])
+	return {
+		"ruta": ruta,
+		"titulo": titulo,
+		"artista": artista,
+		"creador": creador,
+		"preview_ms": preview_ms,
+		"dificultades": difs
+	}
+
+func construir_lista_visual():
+	for hijo in lista_canciones_vbox.get_children():
+		hijo.queue_free()
+		
+	for i in range(biblioteca_mapas.size()):
+		var mapa = biblioteca_mapas[i]
+		var seleccionado = (i == indice_mapa_sel)
+		
+		var tarjeta = PanelContainer.new()
+		var col_bg = Color(0.16, 0.25, 0.42, 0.92) if seleccionado else Color(0.09, 0.10, 0.14, 0.82)
+		var col_bd = Color(0.35, 0.78, 1.0, 0.95) if seleccionado else Color(1, 1, 1, 0.15)
+		tarjeta.add_theme_stylebox_override("panel", crear_estilo_tarjeta(col_bg, col_bd))
+		lista_canciones_vbox.add_child(tarjeta)
+		
+		var vbox_card = VBoxContainer.new()
+		vbox_card.add_theme_constant_override("separation", 8)
+		tarjeta.add_child(vbox_card)
+		
+		var btn_song = Button.new()
+		btn_song.flat = true
+		btn_song.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn_song.text = "%s\n%s  //  Mapeado por %s" % [mapa["titulo"], mapa["artista"], mapa["creador"]]
+		btn_song.pressed.connect(seleccionar_cancion.bind(i, 0))
+		vbox_card.add_child(btn_song)
+		
+		if seleccionado:
+			var box_difs = VBoxContainer.new()
+			box_difs.add_theme_constant_override("separation", 6)
+			vbox_card.add_child(box_difs)
+			
+			for j in range(mapa["dificultades"].size()):
+				var d = mapa["dificultades"][j]
+				var btn_dif = Button.new()
+				var marca = "▶ " if j == indice_dif_sel else "    "
+				btn_dif.text = "%s[%s]   -   %d objetos  (CS %.1f | AR %.1f)" % [marca, d["version"], d["notas"], d["cs"], d["ar"]]
+				btn_dif.alignment = HORIZONTAL_ALIGNMENT_LEFT
+				if j == indice_dif_sel:
+					btn_dif.modulate = Color(0.55, 0.92, 1.0)
+				btn_dif.pressed.connect(_on_clic_dificultad.bind(i, j))
+				box_difs.add_child(btn_dif)
+
+func _on_clic_dificultad(idx_mapa: int, idx_dif: int):
+	if indice_mapa_sel == idx_mapa and indice_dif_sel == idx_dif:
+		_on_jugar_presionado()
+	else:
+		seleccionar_cancion(idx_mapa, idx_dif)
+
+func seleccionar_cancion(idx_mapa: int, idx_dif: int):
+	if idx_mapa < 0 or idx_mapa >= biblioteca_mapas.size():
+		return
+	indice_mapa_sel = idx_mapa
+	var mapa = biblioteca_mapas[idx_mapa]
+	indice_dif_sel = clamp(idx_dif, 0, mapa["dificultades"].size() - 1)
+	var dif = mapa["dificultades"][indice_dif_sel]
+	
+	lbl_titulo_sel.text = mapa["titulo"]
+	lbl_info_sel.text = "Artista: %s\nCreador: %s\nDificultad: %s\nObjetos: %d  |  CS: %.1f  |  AR: %.1f" % [
+		mapa["artista"], mapa["creador"], dif["version"], dif["notas"], dif["cs"], dif["ar"]
+	]
+	boton_jugar.disabled = false
+	
+	cargar_fondo_desde_osz(mapa["ruta"], dif["archivo"])
+	
+	if ruta_audio_preview != mapa["ruta"]:
+		ruta_audio_preview = mapa["ruta"]
+		retomar_preview = false
+		cargar_solo_audio_osz(mapa["ruta"], dif["archivo"])
+		if $AudioStreamPlayer.stream != null:
+			var largo = $AudioStreamPlayer.stream.get_length()
+			if mapa["preview_ms"] > 0 and float(mapa["preview_ms"]) / 1000.0 < largo:
+				tiempo_preview_seg = float(mapa["preview_ms"]) / 1000.0
+			else:
+				tiempo_preview_seg = largo * 0.25
+			$AudioStreamPlayer.play(tiempo_preview_seg)
+			
+	construir_lista_visual()
+
+func cargar_solo_audio_osz(ruta_zip: String, archivo_osu_interno: String):
+	var zip = ZIPReader.new()
+	if zip.open(ruta_zip) != OK:
+		return
+	var texto_osu = zip.read_file(archivo_osu_interno).get_string_from_utf8()
+	var nombre_audio = ""
+	for linea_cruda in texto_osu.split("\n"):
+		var linea = linea_cruda.strip_edges()
+		if linea.begins_with("AudioFilename:"):
+			nombre_audio = linea.split(":", true, 1)[1].strip_edges()
+			break
+	for archivo_zip in zip.get_files():
+		if archivo_zip.get_file().to_lower() == nombre_audio.to_lower():
+			var bytes_audio = zip.read_file(archivo_zip)
+			if nombre_audio.to_lower().ends_with(".mp3"):
+				var stream = AudioStreamMP3.new()
+				stream.data = bytes_audio
+				$AudioStreamPlayer.stream = stream
+			elif nombre_audio.to_lower().ends_with(".ogg"):
+				var stream = AudioStreamOggVorbis.load_from_buffer(bytes_audio)
+				$AudioStreamPlayer.stream = stream
+			break
+	zip.close()
+
+# --- PEGA LA PARTE 3 DE juego.gd DEBAJO DE ESTA LÍNEA ---
+func cargar_fondo_desde_osz(ruta_zip: String, archivo_osu_interno: String):
+	detener_video()
+	var zip = ZIPReader.new()
+	if zip.open(ruta_zip) != OK:
+		return
+	var texto_osu = zip.read_file(archivo_osu_interno).get_string_from_utf8()
+	var seccion = ""
+	var nombre_fondo = ""
+	var nombre_video = ""
+	for linea_cruda in texto_osu.split("\n"):
+		var linea = linea_cruda.strip_edges()
+		if linea.begins_with("[") and linea.ends_with("]"):
+			seccion = linea
+			continue
+		if seccion != "[Events]":
+			continue
+		if linea.begins_with("0,0,") or linea.begins_with("Video,") or linea.begins_with("1,0,"):
+			var p1 = linea.find("\"")
+			var p2 = linea.find("\"", p1 + 1)
+			if p1 == -1 or p2 == -1:
+				continue
+			var nombre = linea.substr(p1 + 1, p2 - p1 - 1)
+			if linea.begins_with("Video,") or linea.begins_with("1,0,"):
+				if VideoMgr.es_video(nombre):
+					nombre_video = nombre
+			elif nombre_fondo == "":
+				nombre_fondo = nombre
+	
+	if nombre_fondo != "":
+		for f in zip.get_files():
+			if f.get_file().to_lower() == nombre_fondo.get_file().to_lower():
+				var bytes = zip.read_file(f)
+				var img = Image.new()
+				var ext = f.get_extension().to_lower()
+				var err = ERR_FILE_UNRECOGNIZED
+				if ext == "jpg" or ext == "jpeg":
+					err = img.load_jpg_from_buffer(bytes)
+				elif ext == "png":
+					err = img.load_png_from_buffer(bytes)
+				elif ext == "webp":
+					err = img.load_webp_from_buffer(bytes)
+				if err == OK:
+					fondo_sprite.texture = ImageTexture.create_from_image(img)
+					ajustar_fondo_a_pantalla()
+				break
+	
+	if nombre_video != "":
+		var ruta_real = ""
+		for f in zip.get_files():
+			if f.get_file().to_lower() == nombre_video.get_file().to_lower():
+				ruta_real = f
+				break
+		if ruta_real != "":
+			preparar_video(ruta_zip, ruta_real)
+	zip.close()
+
+func preparar_video(ruta_zip: String, nombre_video: String):
+	if skin_manager != null and not skin_manager.mostrar_videos:
+		return
+	if video_manager == null:
+		return
+	if video_manager.tiene_cache(ruta_zip, nombre_video):
+		reproducir_video(ruta_zip, nombre_video)
+		return
+	if VideoMgr.video_nativo_disponible() and VideoMgr.extension_nativa(nombre_video):
+		reproducir_video(ruta_zip, nombre_video)
+		return
+	if not VideoMgr.ffmpeg_disponible():
+		mostrar_aviso_video("Video no soportado en este dispositivo")
+		return
+	video_pendiente = {"ruta": ruta_zip, "video": nombre_video}
+	mostrar_aviso_video("Preparando video...")
+	video_manager.convertir(ruta_zip, nombre_video)
+
+func _on_video_convertido(ruta_ogv: String, exito: bool):
+	if video_pendiente.is_empty():
+		return
+	var pend = video_pendiente
+	video_pendiente = {}
+	if not exito:
+		mostrar_aviso_video("No se pudo preparar el video")
+		return
+	ocultar_aviso_video()
+	reproducir_video(pend["ruta"], pend["video"])
+
+func reproducir_video(ruta_zip: String, nombre_video: String):
+	if video_player == null or video_manager == null:
+		return
+	if skin_manager != null and not skin_manager.mostrar_videos:
+		return
+	# 1) Caché .ogv (Linux/Windows con ffmpeg)
+	var stream = video_manager.cargar_video(ruta_zip, nombre_video)
+	if stream != null:
+		video_es_nativo = false
+		video_player.stream = stream
+		video_player.visible = true
+		video_activo = true
+		ajustar_video_a_pantalla()
+		video_player.play()
+		ocultar_aviso_video()
+		return
+	# 2) Decodificador nativo del sistema (Android/iOS)
+	if VideoMgr.video_nativo_disponible() and VideoMgr.extension_nativa(nombre_video) and video_player_nativo != null:
+		var stream_nat = video_manager.cargar_video_nativo(ruta_zip, nombre_video)
+		if stream_nat == null:
+			return
+		video_es_nativo = true
+		video_player_nativo.stream = stream_nat
+		video_player_nativo.visible = true
+		video_activo = true
+		ajustar_video_a_pantalla()
+		video_player_nativo.play()
+		ocultar_aviso_video()
+
+func detener_video():
+	video_activo = false
+	video_es_nativo = false
+	if video_player != null:
+		video_player.stop()
+		video_player.visible = false
+		video_player.stream = null
+	if video_player_nativo != null:
+		video_player_nativo.stop()
+		video_player_nativo.visible = false
+		video_player_nativo.stream = null
+	ocultar_aviso_video()
+
+func ajustar_video_a_pantalla():
+	var tam_pant = get_viewport_rect().size
+	if video_player != null:
+		video_player.position = Vector2.ZERO
+		video_player.size = tam_pant
+	if video_player_nativo != null:
+		video_player_nativo.position = Vector2.ZERO
+		video_player_nativo.size = tam_pant
+
+func mostrar_aviso_video(texto: String):
+	if lbl_estado_video == null:
+		return
+	lbl_estado_video.text = texto
+	lbl_estado_video.visible = true
+
+func ocultar_aviso_video():
+	if lbl_estado_video != null:
+		lbl_estado_video.visible = false
+
+func ajustar_fondo_a_pantalla():
+	if fondo_sprite.texture == null:
+		return
+	var tam_pant = get_viewport_rect().size
+	var tam_tex = fondo_sprite.texture.get_size()
+	var escala = max(tam_pant.x / tam_tex.x, tam_pant.y / tam_tex.y)
+	fondo_sprite.scale = Vector2(escala, escala)
+	fondo_sprite.position = tam_pant / 2.0
+
+func construir_hud_juego():
+	hud_juego = Control.new()
+	hud_juego.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud_juego.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_juego.visible = false
+	capa_ui.add_child(hud_juego)
+	
+	lbl_hud_score = Label.new()
+	lbl_hud_score.text = "00000000"
+	lbl_hud_score.z_index = 20
+	lbl_hud_score.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl_hud_score.add_theme_font_size_override("font_size", 26)
+	lbl_hud_score.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	lbl_hud_score.offset_left = -260
+	lbl_hud_score.offset_top = 12
+	lbl_hud_score.offset_right = -18
+	lbl_hud_score.offset_bottom = 48
+	hud_juego.add_child(lbl_hud_score)
+	
+	lbl_hud_acc = Label.new()
+	lbl_hud_acc.text = "100.00%"
+	lbl_hud_acc.z_index = 20
+	lbl_hud_acc.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl_hud_acc.add_theme_font_size_override("font_size", 18)
+	lbl_hud_acc.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	lbl_hud_acc.offset_left = -260
+	lbl_hud_acc.offset_top = 50
+	lbl_hud_acc.offset_right = -18
+	lbl_hud_acc.offset_bottom = 76
+	hud_juego.add_child(lbl_hud_acc)
+	
+	lbl_hud_tiempo = Label.new()
+	lbl_hud_tiempo.text = "0:00 / 0:00"
+	lbl_hud_tiempo.z_index = 20
+	lbl_hud_tiempo.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl_hud_tiempo.add_theme_font_size_override("font_size", 16)
+	lbl_hud_tiempo.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	lbl_hud_tiempo.offset_left = -260
+	lbl_hud_tiempo.offset_top = 78
+	lbl_hud_tiempo.offset_right = -18
+	lbl_hud_tiempo.offset_bottom = 100
+	hud_juego.add_child(lbl_hud_tiempo)
+	
+	lbl_hud_combo = Label.new()
+	lbl_hud_combo.text = ""
+	lbl_hud_combo.z_index = 20
+	lbl_hud_combo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_hud_combo.add_theme_font_size_override("font_size", 34)
+	lbl_hud_combo.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	lbl_hud_combo.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	lbl_hud_combo.offset_top = 8
+	lbl_hud_combo.offset_bottom = 56
+	hud_juego.add_child(lbl_hud_combo)
+	
+	panel_hud_mj = PanelContainer.new()
+	panel_hud_mj.z_index = 20
+	panel_hud_mj.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	panel_hud_mj.offset_left = 12
+	panel_hud_mj.offset_top = 12
+	panel_hud_mj.offset_right = 320
+	panel_hud_mj.offset_bottom = 12
+	panel_hud_mj.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel_hud_mj.visible = false
+	var estilo_mj = StyleBoxFlat.new()
+	estilo_mj.bg_color = Color(0.05, 0.06, 0.10, 0.72)
+	estilo_mj.set_corner_radius_all(8)
+	estilo_mj.set_content_margin_all(8)
+	estilo_mj.border_width_left = 3
+	estilo_mj.border_color = Color(0.35, 0.65, 1.0, 0.9)
+	panel_hud_mj.add_theme_stylebox_override("panel", estilo_mj)
+	hud_juego.add_child(panel_hud_mj)
+	
+	var col_mj = VBoxContainer.new()
+	col_mj.add_theme_constant_override("separation", 4)
+	col_mj.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel_hud_mj.add_child(col_mj)
+	
+	lbl_hud_mj_titulo = Label.new()
+	lbl_hud_mj_titulo.text = "CLASIFICACIÓN"
+	lbl_hud_mj_titulo.add_theme_font_size_override("font_size", 11)
+	lbl_hud_mj_titulo.modulate = Color(0.55, 0.72, 0.95)
+	lbl_hud_mj_titulo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col_mj.add_child(lbl_hud_mj_titulo)
+	
+	lista_hud_mj = VBoxContainer.new()
+	lista_hud_mj.add_theme_constant_override("separation", 2)
+	lista_hud_mj.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col_mj.add_child(lista_hud_mj)
+
+func construir_panel_resultados():
+	panel_resultados = Control.new()
+	panel_resultados.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_resultados.visible = false
+	capa_ui.add_child(panel_resultados)
+	
+	var fondo = ColorRect.new()
+	fondo.color = Color(0.0, 0.0, 0.0, 0.78)
+	fondo.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_resultados.add_child(fondo)
+	
+	var centro = CenterContainer.new()
+	centro.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_resultados.add_child(centro)
+	
+	var panel = PanelContainer.new()
+	panel.custom_minimum_size = Vector2(620, 0)
+	panel.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.07, 0.08, 0.13, 0.96), Color(0.35, 0.78, 1.0, 0.75)))
+	centro.add_child(panel)
+	
+	var margen = MarginContainer.new()
+	margen.add_theme_constant_override("margin_left", 26)
+	margen.add_theme_constant_override("margin_right", 26)
+	margen.add_theme_constant_override("margin_top", 22)
+	margen.add_theme_constant_override("margin_bottom", 22)
+	panel.add_child(margen)
+	
+	var vbox = VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	margen.add_child(vbox)
+	
+	lbl_res_titulo = Label.new()
+	lbl_res_titulo.text = "Resultados"
+	lbl_res_titulo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_res_titulo.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_res_titulo.add_theme_font_size_override("font_size", 22)
+	vbox.add_child(lbl_res_titulo)
+	
+	var hbox = HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 18)
+	vbox.add_child(hbox)
+	
+	lbl_res_rango = Label.new()
+	lbl_res_rango.text = "S"
+	lbl_res_rango.custom_minimum_size = Vector2(120, 0)
+	lbl_res_rango.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_res_rango.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lbl_res_rango.add_theme_font_size_override("font_size", 76)
+	hbox.add_child(lbl_res_rango)
+	
+	var vbox_datos = VBoxContainer.new()
+	vbox_datos.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox_datos.add_theme_constant_override("separation", 4)
+	hbox.add_child(vbox_datos)
+	
+	lbl_res_score = Label.new()
+	lbl_res_score.text = "00000000"
+	lbl_res_score.add_theme_font_size_override("font_size", 30)
+	vbox_datos.add_child(lbl_res_score)
+	
+	lbl_res_acc = Label.new()
+	lbl_res_acc.text = "Accuracy: 100.00%"
+	lbl_res_acc.add_theme_font_size_override("font_size", 17)
+	vbox_datos.add_child(lbl_res_acc)
+	
+	lbl_res_combo = Label.new()
+	lbl_res_combo.text = "Combo máximo: 0x"
+	lbl_res_combo.add_theme_font_size_override("font_size", 17)
+	vbox_datos.add_child(lbl_res_combo)
+	
+	lbl_res_tiempo = Label.new()
+	lbl_res_tiempo.text = "Duración: 0:00"
+	lbl_res_tiempo.add_theme_font_size_override("font_size", 17)
+	vbox_datos.add_child(lbl_res_tiempo)
+	
+	lbl_res_conteos = Label.new()
+	lbl_res_conteos.text = "300: 0   100: 0   50: 0   Miss: 0"
+	lbl_res_conteos.add_theme_font_size_override("font_size", 16)
+	lbl_res_conteos.modulate = Color(0.82, 0.88, 0.96)
+	vbox.add_child(lbl_res_conteos)
+	
+	var sep = HSeparator.new()
+	vbox.add_child(sep)
+	
+	var lbl_top = Label.new()
+	lbl_top.text = "Mejores puntajes en este mapa"
+	lbl_top.add_theme_font_size_override("font_size", 15)
+	lbl_top.modulate = Color(0.7, 0.8, 0.95)
+	vbox.add_child(lbl_top)
+	
+	var scroll = ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0, 150)
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vbox.add_child(scroll)
+	
+	lista_res_ranking = VBoxContainer.new()
+	lista_res_ranking.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lista_res_ranking.add_theme_constant_override("separation", 4)
+	scroll.add_child(lista_res_ranking)
+	
+	var hbox_btn = HBoxContainer.new()
+	hbox_btn.add_theme_constant_override("separation", 10)
+	vbox.add_child(hbox_btn)
+	
+	var btn_reintentar = Button.new()
+	btn_reintentar.text = "↻  Reintentar"
+	btn_reintentar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_reintentar.custom_minimum_size = Vector2(0, 42)
+	btn_reintentar.pressed.connect(func():
+		panel_resultados.visible = false
+		_on_jugar_presionado()
+	)
+	hbox_btn.add_child(btn_reintentar)
+	
+	var btn_ver_ranking = Button.new()
+	btn_ver_ranking.text = "★  Ranking"
+	btn_ver_ranking.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_ver_ranking.custom_minimum_size = Vector2(0, 42)
+	btn_ver_ranking.pressed.connect(func(): mostrar_ranking(false))
+	hbox_btn.add_child(btn_ver_ranking)
+	
+	var btn_volver_res = Button.new()
+	btn_volver_res.text = "←  Volver"
+	btn_volver_res.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_volver_res.custom_minimum_size = Vector2(0, 42)
+	btn_volver_res.pressed.connect(func():
+		panel_resultados.visible = false
+		volver_al_menu()
+	)
+	hbox_btn.add_child(btn_volver_res)
+
+func construir_panel_ranking():
+	panel_ranking = Control.new()
+	panel_ranking.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_ranking.visible = false
+	capa_ui.add_child(panel_ranking)
+	
+	var fondo = ColorRect.new()
+	fondo.color = Color(0.0, 0.0, 0.0, 0.80)
+	fondo.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_ranking.add_child(fondo)
+	
+	var centro = CenterContainer.new()
+	centro.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_ranking.add_child(centro)
+	
+	var panel = PanelContainer.new()
+	panel.custom_minimum_size = Vector2(660, 540)
+	panel.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.07, 0.08, 0.13, 0.96), Color(0.35, 0.78, 1.0, 0.75)))
+	centro.add_child(panel)
+	
+	var margen = MarginContainer.new()
+	margen.add_theme_constant_override("margin_left", 24)
+	margen.add_theme_constant_override("margin_right", 24)
+	margen.add_theme_constant_override("margin_top", 20)
+	margen.add_theme_constant_override("margin_bottom", 20)
+	panel.add_child(margen)
+	
+	var vbox = VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	margen.add_child(vbox)
+	
+	var lbl_titulo_rank = Label.new()
+	lbl_titulo_rank.text = "★  Ranking Local"
+	lbl_titulo_rank.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_titulo_rank.add_theme_font_size_override("font_size", 24)
+	vbox.add_child(lbl_titulo_rank)
+	
+	lbl_rank_stats = Label.new()
+	lbl_rank_stats.text = ""
+	lbl_rank_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_rank_stats.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_rank_stats.add_theme_font_size_override("font_size", 14)
+	lbl_rank_stats.modulate = Color(0.78, 0.86, 0.96)
+	vbox.add_child(lbl_rank_stats)
+	
+	var hbox_modo = HBoxContainer.new()
+	hbox_modo.add_theme_constant_override("separation", 8)
+	vbox.add_child(hbox_modo)
+	
+	btn_rank_modo_mapa = Button.new()
+	btn_rank_modo_mapa.text = "Mapa seleccionado"
+	btn_rank_modo_mapa.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_rank_modo_mapa.pressed.connect(func():
+		rank_ver_todos = false
+		_refrescar_panel_ranking()
+	)
+	hbox_modo.add_child(btn_rank_modo_mapa)
+	
+	btn_rank_modo_todos = Button.new()
+	btn_rank_modo_todos.text = "Todos los mapas"
+	btn_rank_modo_todos.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_rank_modo_todos.pressed.connect(func():
+		rank_ver_todos = true
+		_refrescar_panel_ranking()
+	)
+	hbox_modo.add_child(btn_rank_modo_todos)
+	
+	var scroll = ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vbox.add_child(scroll)
+	
+	lista_rank_vbox = VBoxContainer.new()
+	lista_rank_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lista_rank_vbox.add_theme_constant_override("separation", 4)
+	scroll.add_child(lista_rank_vbox)
+	
+	var btn_cerrar_rank = Button.new()
+	btn_cerrar_rank.text = "←  Cerrar"
+	btn_cerrar_rank.custom_minimum_size = Vector2(0, 40)
+	btn_cerrar_rank.pressed.connect(func():
+		panel_ranking.visible = false
+	)
+	vbox.add_child(btn_cerrar_rank)
+
+func construir_panel_perfiles():
+	panel_perfiles = Control.new()
+	panel_perfiles.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_perfiles.visible = false
+	capa_ui.add_child(panel_perfiles)
+	
+	var fondo = ColorRect.new()
+	fondo.set_anchors_preset(Control.PRESET_FULL_RECT)
+	fondo.color = Color(0.03, 0.04, 0.08, 0.94)
+	panel_perfiles.add_child(fondo)
+	
+	var centro = CenterContainer.new()
+	centro.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_perfiles.add_child(centro)
+	
+	var panel = PanelContainer.new()
+	panel.custom_minimum_size = Vector2(620, 0)
+	centro.add_child(panel)
+	
+	var margen = MarginContainer.new()
+	margen.add_theme_constant_override("margin_left", 26)
+	margen.add_theme_constant_override("margin_right", 26)
+	margen.add_theme_constant_override("margin_top", 22)
+	margen.add_theme_constant_override("margin_bottom", 22)
+	panel.add_child(margen)
+	
+	var vbox = VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	margen.add_child(vbox)
+	
+	var titulo = Label.new()
+	titulo.text = "Perfiles"
+	titulo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	titulo.add_theme_font_size_override("font_size", 26)
+	vbox.add_child(titulo)
+	
+	var scroll = ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0, 300)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vbox.add_child(scroll)
+	
+	lista_perfiles_vbox = VBoxContainer.new()
+	lista_perfiles_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lista_perfiles_vbox.add_theme_constant_override("separation", 8)
+	scroll.add_child(lista_perfiles_vbox)
+	
+	vbox.add_child(HSeparator.new())
+	
+	var fila_nuevo = HBoxContainer.new()
+	fila_nuevo.add_theme_constant_override("separation", 8)
+	vbox.add_child(fila_nuevo)
+	
+	var campo_nombre = LineEdit.new()
+	campo_nombre.placeholder_text = "Nombre del nuevo perfil"
+	campo_nombre.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	campo_nombre.max_length = 20
+	fila_nuevo.add_child(campo_nombre)
+	
+	var btn_crear = Button.new()
+	btn_crear.text = "Crear perfil"
+	btn_crear.custom_minimum_size = Vector2(140, 40)
+	btn_crear.pressed.connect(func():
+		var n = campo_nombre.text.strip_edges()
+		if n == "":
+			return
+		if perfil_manager.crear_perfil(n) != "":
+			campo_nombre.text = ""
+	)
+	fila_nuevo.add_child(btn_crear)
+	
+	var btn_cerrar = Button.new()
+	btn_cerrar.text = "←  Cerrar"
+	btn_cerrar.custom_minimum_size = Vector2(0, 40)
+	btn_cerrar.pressed.connect(func():
+		panel_perfiles.visible = false
+	)
+	vbox.add_child(btn_cerrar)
+	
+	_refrescar_panel_perfiles()
+
+func _refrescar_panel_perfiles():
+	if lista_perfiles_vbox == null or perfil_manager == null:
+		return
+	for hijo in lista_perfiles_vbox.get_children():
+		hijo.queue_free()
+	
+	for p in perfil_manager.perfiles:
+		lista_perfiles_vbox.add_child(_fila_perfil(p))
+
+func _fila_perfil(p: Dictionary) -> Control:
+	var activo = (p.get("id", "") == perfil_manager.id_activo)
+	
+	var fila = PanelContainer.new()
+	var estilo = StyleBoxFlat.new()
+	estilo.bg_color = Color(0.10, 0.16, 0.26, 0.95) if activo else Color(0.07, 0.09, 0.14, 0.85)
+	estilo.border_color = Color(0.35, 0.75, 1.0) if activo else Color(0.18, 0.22, 0.30)
+	estilo.set_border_width_all(2 if activo else 1)
+	estilo.set_corner_radius_all(8)
+	estilo.set_content_margin_all(8)
+	fila.add_theme_stylebox_override("panel", estilo)
+	
+	var hbox = HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 10)
+	fila.add_child(hbox)
+	
+	var avatar = TextureRect.new()
+	avatar.custom_minimum_size = Vector2(52, 52)
+	avatar.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	avatar.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	avatar.texture = perfil_manager.textura_foto(p)
+	hbox.add_child(avatar)
+	
+	var col = VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 2)
+	hbox.add_child(col)
+	
+	var lbl_nombre = Label.new()
+	lbl_nombre.text = p.get("nombre", "?") + ("   ✔" if activo else "")
+	lbl_nombre.add_theme_font_size_override("font_size", 17)
+	col.add_child(lbl_nombre)
+	
+	var est = p.get("estadisticas", {})
+	var lbl_stats = Label.new()
+	lbl_stats.text = "%d partidas · %s pts · combo %d" % [
+		int(est.get("partidas_jugadas", 0)),
+		RankingMgr.formatear_score(int(est.get("score_total", 0))),
+		int(est.get("mejor_combo_global", 0))
+	]
+	lbl_stats.add_theme_font_size_override("font_size", 12)
+	lbl_stats.modulate = Color(0.65, 0.75, 0.9)
+	col.add_child(lbl_stats)
+	
+	var btn_activar = Button.new()
+	btn_activar.text = "Activo" if activo else "Usar"
+	btn_activar.disabled = activo
+	btn_activar.custom_minimum_size = Vector2(80, 34)
+	btn_activar.pressed.connect(func():
+		perfil_manager.activar(p.get("id", ""))
+	)
+	hbox.add_child(btn_activar)
+	
+	var btn_foto = Button.new()
+	btn_foto.text = "Foto"
+	btn_foto.custom_minimum_size = Vector2(70, 34)
+	btn_foto.pressed.connect(func():
+		_perfil_para_foto = p.get("id", "")
+		if cursor_osu != null:
+			cursor_osu.establecer_pausado(true)
+		_abrir_dialogo_foto()
+	)
+	hbox.add_child(btn_foto)
+	
+	var btn_renombrar = Button.new()
+	btn_renombrar.text = "✎"
+	btn_renombrar.custom_minimum_size = Vector2(38, 34)
+	btn_renombrar.pressed.connect(func():
+		_abrir_renombrar(p.get("id", ""), p.get("nombre", ""))
+	)
+	hbox.add_child(btn_renombrar)
+	
+	var btn_borrar = Button.new()
+	btn_borrar.text = "🗑"
+	btn_borrar.custom_minimum_size = Vector2(38, 34)
+	btn_borrar.disabled = perfil_manager.perfiles.size() <= 1
+	btn_borrar.pressed.connect(func():
+		perfil_manager.eliminar_perfil(p.get("id", ""))
+	)
+	hbox.add_child(btn_borrar)
+	
+	return fila
+
+func _abrir_renombrar(id: String, nombre_actual: String):
+	var dlg = AcceptDialog.new()
+	dlg.title = "Renombrar perfil"
+	dlg.ok_button_text = "Guardar"
+	dlg.size = Vector2i(360, 140)
+	capa_ui.add_child(dlg)
+	
+	var campo = LineEdit.new()
+	campo.text = nombre_actual
+	campo.max_length = 20
+	campo.custom_minimum_size = Vector2(300, 36)
+	dlg.add_child(campo)
+	
+	dlg.confirmed.connect(func():
+		perfil_manager.renombrar(id, campo.text)
+	)
+	dlg.canceled.connect(func():
+		dlg.queue_free()
+	)
+	dlg.visibility_changed.connect(func():
+		if not dlg.visible:
+			dlg.queue_free()
+	)
+	dlg.popup_centered()
+
+func _abrir_dialogo_foto():
+	if dialogo_foto == null:
+		return
+	# En escritorio el diálogo nativo del sistema siempre puede navegar por
+	# todo el disco; el FileDialog propio se quedaba encerrado en user://.
+	if not es_movil():
+		dialogo_foto.access = FileDialog.ACCESS_FILESYSTEM
+		dialogo_foto.current_dir = _carpeta_imagenes_inicial()
+	else:
+		dialogo_foto.access = FileDialog.ACCESS_USERDATA
+		dialogo_foto.current_dir = "user://"
+	dialogo_foto.popup_centered()
+
+func _carpeta_imagenes_inicial() -> String:
+	var candidatas := [
+		OS.get_system_dir(OS.SYSTEM_DIR_PICTURES),
+		OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS),
+		OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS),
+		OS.get_environment("HOME"),
+	]
+	for c in candidatas:
+		if c != "" and DirAccess.dir_exists_absolute(c):
+			return c
+	return ""
+
+func _on_foto_seleccionada(ruta: String):
+	if _perfil_para_foto == "":
+		return
+	var ok: bool = perfil_manager.establecer_foto(_perfil_para_foto, ruta)
+	_perfil_para_foto = ""
+	if not ok:
+		_avisar("No se pudo cargar la imagen.\nFormatos válidos: PNG, JPG, WEBP, BMP.")
+		return
+	_refrescar_panel_perfiles()
+	_on_perfil_cambiado(perfil_manager.id_activo)
+
+func _avisar(texto: String):
+	var dlg = AcceptDialog.new()
+	dlg.title = "Beatpulse"
+	dlg.dialog_text = texto
+	dlg.ok_button_text = "Entendido"
+	capa_ui.add_child(dlg)
+	dlg.popup_centered()
+	dlg.confirmed.connect(dlg.queue_free)
+	dlg.canceled.connect(dlg.queue_free)
+
+func _textura_avatar_activo() -> Texture2D:
+	if perfil_manager == null:
+		return null
+	return perfil_manager.textura_foto(perfil_manager.perfil_activo())
+
+func _on_perfil_cambiado(_id: String):
+	if lbl_perfil_menu != null:
+		lbl_perfil_menu.text = "Perfil: %s" % perfil_manager.nombre_activo()
+	if avatar_perfil_menu != null:
+		avatar_perfil_menu.texture = _textura_avatar_activo()
+	if lbl_mj_perfil != null:
+		lbl_mj_perfil.text = perfil_manager.nombre_activo()
+	if red != null and red.activo():
+		red.nombre_local = perfil_manager.nombre_activo()
+		red.foto_local = perfil_manager.foto_activa_base64()
+		red.enviar_nombre()
+	_refrescar_panel_perfiles()
+
+func mostrar_perfiles():
+	if panel_perfiles == null:
+		return
+	_refrescar_panel_perfiles()
+	panel_perfiles.visible = true
+
+func construir_panel_multijugador():
+	panel_multijugador = Control.new()
+	panel_multijugador.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_multijugador.visible = false
+	capa_ui.add_child(panel_multijugador)
+	
+	var fondo = ColorRect.new()
+	fondo.color = Color(0.0, 0.0, 0.0, 0.78)
+	fondo.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_multijugador.add_child(fondo)
+	
+	var centro = CenterContainer.new()
+	centro.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_multijugador.add_child(centro)
+	
+	var panel = PanelContainer.new()
+	panel.custom_minimum_size = Vector2(560, 0)
+	panel.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.07, 0.08, 0.13, 0.96), Color(0.35, 0.78, 1.0, 0.75)))
+	centro.add_child(panel)
+	
+	var margen = MarginContainer.new()
+	margen.add_theme_constant_override("margin_left", 26)
+	margen.add_theme_constant_override("margin_right", 26)
+	margen.add_theme_constant_override("margin_top", 22)
+	margen.add_theme_constant_override("margin_bottom", 22)
+	panel.add_child(margen)
+	
+	var vbox = VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	margen.add_child(vbox)
+	
+	var titulo = Label.new()
+	titulo.text = "Multijugador"
+	titulo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	titulo.add_theme_font_size_override("font_size", 24)
+	titulo.modulate = Color(0.45, 0.88, 1.0)
+	vbox.add_child(titulo)
+	
+	# --- Perfil ---
+	var lbl_perfil = Label.new()
+	lbl_perfil.text = "Tu perfil"
+	lbl_perfil.modulate = Color(0.45, 0.88, 1.0)
+	vbox.add_child(lbl_perfil)
+	
+	var fila_perfil = HBoxContainer.new()
+	fila_perfil.add_theme_constant_override("separation", 10)
+	vbox.add_child(fila_perfil)
+	
+	var avatar_mj = TextureRect.new()
+	avatar_mj.custom_minimum_size = Vector2(48, 48)
+	avatar_mj.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	avatar_mj.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	avatar_mj.texture = _textura_avatar_activo()
+	fila_perfil.add_child(avatar_mj)
+	
+	lbl_mj_perfil = Label.new()
+	lbl_mj_perfil.text = perfil_manager.nombre_activo()
+	lbl_mj_perfil.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl_mj_perfil.add_theme_font_size_override("font_size", 16)
+	fila_perfil.add_child(lbl_mj_perfil)
+	
+	var btn_perfil_mj = Button.new()
+	btn_perfil_mj.text = "Cambiar perfil"
+	btn_perfil_mj.custom_minimum_size = Vector2(150, 40)
+	btn_perfil_mj.pressed.connect(func():
+		panel_multijugador.visible = false
+		mostrar_perfiles()
+	)
+	fila_perfil.add_child(btn_perfil_mj)
+	
+	vbox.add_child(HSeparator.new())
+	
+	# --- LAN ---
+	var lbl_lan = Label.new()
+	lbl_lan.text = "Red local (LAN)"
+	lbl_lan.modulate = Color(0.45, 0.88, 1.0)
+	vbox.add_child(lbl_lan)
+	
+	lbl_mj_ip = Label.new()
+	lbl_mj_ip.text = "Tu IP: %s" % NetMgr.ip_local()
+	lbl_mj_ip.add_theme_font_size_override("font_size", 14)
+	lbl_mj_ip.modulate = Color(0.75, 0.85, 1.0)
+	vbox.add_child(lbl_mj_ip)
+	
+	var fila_lan = HBoxContainer.new()
+	fila_lan.add_theme_constant_override("separation", 10)
+	vbox.add_child(fila_lan)
+	
+	btn_mj_host = Button.new()
+	btn_mj_host.text = "Crear sala"
+	btn_mj_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_mj_host.custom_minimum_size = Vector2(0, 42)
+	btn_mj_host.pressed.connect(_on_mj_host)
+	fila_lan.add_child(btn_mj_host)
+	
+	campo_mj_ip = LineEdit.new()
+	campo_mj_ip.placeholder_text = "IP del host (ej. 192.168.1.10)"
+	campo_mj_ip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	campo_mj_ip.custom_minimum_size = Vector2(0, 42)
+	fila_lan.add_child(campo_mj_ip)
+	
+	btn_mj_unir = Button.new()
+	btn_mj_unir.text = "Unirse"
+	btn_mj_unir.custom_minimum_size = Vector2(110, 42)
+	btn_mj_unir.pressed.connect(_on_mj_unir)
+	fila_lan.add_child(btn_mj_unir)
+	
+	lbl_mj_estado = Label.new()
+	lbl_mj_estado.text = "Sin conexión"
+	lbl_mj_estado.add_theme_font_size_override("font_size", 14)
+	lbl_mj_estado.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(lbl_mj_estado)
+	
+	var scroll = ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0, 130)
+	vbox.add_child(scroll)
+	
+	lista_mj_jugadores = VBoxContainer.new()
+	lista_mj_jugadores.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lista_mj_jugadores.add_theme_constant_override("separation", 4)
+	scroll.add_child(lista_mj_jugadores)
+	
+	var hbox_btn = HBoxContainer.new()
+	hbox_btn.add_theme_constant_override("separation", 10)
+	vbox.add_child(hbox_btn)
+	
+	btn_mj_iniciar = Button.new()
+	btn_mj_iniciar.text = "▶  Iniciar partida"
+	btn_mj_iniciar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_mj_iniciar.custom_minimum_size = Vector2(0, 42)
+	btn_mj_iniciar.pressed.connect(_on_mj_iniciar)
+	hbox_btn.add_child(btn_mj_iniciar)
+	
+	btn_mj_salir = Button.new()
+	btn_mj_salir.text = "Salir de la sala"
+	btn_mj_salir.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_mj_salir.custom_minimum_size = Vector2(0, 42)
+	btn_mj_salir.pressed.connect(func():
+		if red != null:
+			red.desconectar()
+		_refrescar_panel_multijugador()
+	)
+	hbox_btn.add_child(btn_mj_salir)
+	
+	var btn_cerrar_mj = Button.new()
+	btn_cerrar_mj.text = "←  Cerrar"
+	btn_cerrar_mj.custom_minimum_size = Vector2(0, 40)
+	btn_cerrar_mj.pressed.connect(func(): panel_multijugador.visible = false)
+	vbox.add_child(btn_cerrar_mj)
+
+func mostrar_multijugador():
+	if panel_multijugador == null:
+		return
+	panel_multijugador.visible = true
+	_refrescar_panel_multijugador()
+
+func _refrescar_panel_multijugador():
+	if lbl_mj_estado == null:
+		return
+	if red == null:
+		return
+	if lbl_mj_ip != null:
+		lbl_mj_ip.text = "Tu IP: %s   ·   Puerto: %d" % [NetMgr.ip_local(), NetMgr.PUERTO_DEFECTO]
+	
+	match red.estado:
+		NetMgr.Estado.DESCONECTADO:
+			lbl_mj_estado.text = "Sin conexión" + ("" if red.error_ultimo == "" else "  ·  " + red.error_ultimo)
+			lbl_mj_estado.modulate = Color(0.75, 0.8, 0.9)
+		NetMgr.Estado.HOSTEANDO:
+			lbl_mj_estado.text = "Sala creada. Comparte tu IP: %s" % NetMgr.ip_local()
+			lbl_mj_estado.modulate = Color(0.4, 1.0, 0.6)
+		NetMgr.Estado.CONECTANDO:
+			lbl_mj_estado.text = "Conectando..."
+			lbl_mj_estado.modulate = Color(1.0, 0.85, 0.35)
+		NetMgr.Estado.CONECTADO:
+			lbl_mj_estado.text = "Conectado a la sala"
+			lbl_mj_estado.modulate = Color(0.4, 1.0, 0.6)
+	
+	if btn_mj_host != null:
+		btn_mj_host.disabled = red.activo()
+	if btn_mj_unir != null:
+		btn_mj_unir.disabled = red.activo()
+	if btn_mj_iniciar != null:
+		btn_mj_iniciar.disabled = not red.es_host
+	if btn_mj_salir != null:
+		btn_mj_salir.disabled = not red.activo()
+	
+	if lista_mj_jugadores != null:
+		for hijo in lista_mj_jugadores.get_children():
+			hijo.queue_free()
+		if red.jugadores.is_empty():
+			var lbl_vacio = Label.new()
+			lbl_vacio.text = "Nadie en la sala todavía."
+			lbl_vacio.add_theme_font_size_override("font_size", 13)
+			lbl_vacio.modulate = Color(0.65, 0.72, 0.85)
+			lista_mj_jugadores.add_child(lbl_vacio)
+		else:
+			for j in red.lista_ordenada():
+				lista_mj_jugadores.add_child(_fila_jugador_red(j))
+
+func _fila_jugador_red(j: Dictionary) -> Control:
+	var fila = HBoxContainer.new()
+	fila.add_theme_constant_override("separation", 10)
+	
+	var avatar = TextureRect.new()
+	avatar.custom_minimum_size = Vector2(40, 40)
+	avatar.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	avatar.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	avatar.texture = _textura_jugador_red(j)
+	fila.add_child(avatar)
+	
+	var col = VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 0)
+	fila.add_child(col)
+	
+	var es_host_j = int(j.get("id", 0)) == 1
+	var lbl_nombre = Label.new()
+	lbl_nombre.text = str(j.get("nombre", "Jugador")) + ("  👑" if es_host_j else "")
+	lbl_nombre.add_theme_font_size_override("font_size", 15)
+	col.add_child(lbl_nombre)
+	
+	var lbl_score = Label.new()
+	lbl_score.text = RankingMgr.formatear_score(int(j.get("score", 0)))
+	lbl_score.add_theme_font_size_override("font_size", 12)
+	lbl_score.modulate = Color(0.65, 0.78, 0.95)
+	col.add_child(lbl_score)
+	
+	return fila
+
+
+func _textura_jugador_red(j: Dictionary) -> Texture2D:
+	if perfil_manager == null:
+		return null
+	var b64 = str(j.get("foto", ""))
+	if b64 != "":
+		var tex = perfil_manager.textura_desde_base64(b64)
+		if tex != null:
+			return tex
+	# Sin foto: usar la del perfil local si es uno mismo
+	if red != null and int(j.get("id", 0)) == red._mi_id:
+		return _textura_avatar_activo()
+	return null
+
+
+func _on_mj_host():
+	if red == null:
+		return
+	red.nombre_local = perfil_manager.nombre_activo()
+	red.foto_local = perfil_manager.foto_activa_base64()
+	if not red.hostear():
+		pass
+	_refrescar_panel_multijugador()
+
+func _on_mj_unir():
+	if red == null or campo_mj_ip == null:
+		return
+	var ip = campo_mj_ip.text.strip_edges()
+	if ip == "":
+		ip = "127.0.0.1"
+	red.nombre_local = perfil_manager.nombre_activo()
+	red.foto_local = perfil_manager.foto_activa_base64()
+	red.unirse(ip)
+	_refrescar_panel_multijugador()
+
+func _on_mj_iniciar():
+	if red == null or not red.es_host:
+		return
+	if indice_mapa_sel < 0 or indice_mapa_sel >= biblioteca_mapas.size():
+		return
+	var mapa = biblioteca_mapas[indice_mapa_sel]
+	var dif = mapa["dificultades"][indice_dif_sel]
+	red.seleccionar_mapa({
+		"titulo": mapa["titulo"],
+		"artista": mapa["artista"],
+		"version": dif["version"],
+		"archivo": dif["archivo"]
+	})
+	panel_multijugador.visible = false
+	red.iniciar_partida()
+
+## El host avisa que va a empezar: el cliente carga el mapa y confirma "listo".
+func _on_red_partida_preparar(mapa: Dictionary):
+	panel_multijugador.visible = false
+	if red.es_host:
+		return
+	if not _seleccionar_mapa_de_red(mapa):
+		# Sin el mapa no se puede jugar; el host arrancara igual al agotarse
+		# el tiempo de espera y el cliente se queda en el menu.
+		return
+	# Carga el mapa (sin arrancar la musica) y avisa al host.
+	_preparar_mapa_sin_iniciar()
+	red.marcar_listo()
+
+func _on_red_partida_iniciada(mapa: Dictionary, tiempo_inicio_ms: int):
+	_mj_tiempo_inicio_ms = tiempo_inicio_ms
+	_mj_esperando_inicio = true
+	panel_multijugador.visible = false
+	if not red.es_host:
+		if not _seleccionar_mapa_de_red(mapa):
+			return
+	_on_jugar_presionado()
+## Devuelve true si el mapa existe localmente y quedo seleccionado.
+func _seleccionar_mapa_de_red(mapa: Dictionary) -> bool:
+	var titulo := str(mapa.get("titulo", ""))
+	var artista := str(mapa.get("artista", ""))
+	var version := str(mapa.get("version", ""))
+	var archivo := str(mapa.get("archivo", ""))
+	for i in range(biblioteca_mapas.size()):
+		var m = biblioteca_mapas[i]
+		if str(m["titulo"]) != titulo or str(m["artista"]) != artista:
+			continue
+		for d in range(m["dificultades"].size()):
+			var dif = m["dificultades"][d]
+			if str(dif["version"]) == version or str(dif["archivo"]) == archivo:
+				seleccionar_cancion(i, d)
+				return true
+		seleccionar_cancion(i, 0)
+		return true
+	# El cliente no tiene el mapa: descargarlo automáticamente desde osu.direct
+	_mj_esperando_inicio = false
+	jugando = false
+	panel_multijugador.visible = true
+	_mj_mapa_pendiente = mapa.duplicate(true)
+	if lbl_mj_estado != null:
+		lbl_mj_estado.text = "Te falta el mapa: %s - %s [%s]. Descargando desde osu.direct..." % [artista, titulo, version]
+		lbl_mj_estado.modulate = Color(1.0, 0.85, 0.4)
+	_iniciar_descarga_mapa_pendiente()
+	return false
+
+
+## Carga el mapa y deja todo listo, pero sin arrancar la musica ni la partida.
+func _preparar_mapa_sin_iniciar() -> void:
+	if indice_mapa_sel < 0 or indice_mapa_sel >= biblioteca_mapas.size():
+		return
+	var mapa = biblioteca_mapas[indice_mapa_sel]
+	var dif = mapa["dificultades"][indice_dif_sel]
+	$AudioStreamPlayer.stop()
+	calcular_area_4_3()
+	limpiar_partida()
+	cargar_fondo_desde_osz(mapa["ruta"], dif["archivo"])
+	cargar_mapa_desde_osz(mapa["ruta"], dif["archivo"])
+	panel_selector.visible = false
+	btn_volver.visible = true
+	musica_iniciada = false
+	retomar_preview = false
+	jugando = false
+	_mj_mapa_ya_cargado = true
+
+
+func _iniciar_descarga_mapa_pendiente() -> void:
+	if _mj_mapa_pendiente.is_empty():
+		return
+	if ventana_osu == null:
+		if lbl_mj_estado != null:
+			lbl_mj_estado.text = "No se puede descargar el mapa (falta el módulo de descargas)."
+			lbl_mj_estado.modulate = Color(1.0, 0.5, 0.4)
+		return
+	if not ventana_osu.descarga_automatica_terminada.is_connected(_on_descarga_mapa_pendiente):
+		ventana_osu.descarga_automatica_terminada.connect(_on_descarga_mapa_pendiente)
+	ventana_osu.descargar_automatico(
+		str(_mj_mapa_pendiente.get("artista", "")),
+		str(_mj_mapa_pendiente.get("titulo", "")),
+		str(_mj_mapa_pendiente.get("version", ""))
+	)
+
+
+func _on_descarga_mapa_pendiente(exito: bool, _ruta: String, mensaje: String) -> void:
+	if lbl_mj_estado != null:
+		lbl_mj_estado.text = mensaje
+		lbl_mj_estado.modulate = Color(0.6, 1.0, 0.6) if exito else Color(1.0, 0.5, 0.4)
+	if not exito:
+		_mj_mapa_pendiente.clear()
+		return
+	escanear_biblioteca()
+	var mapa := _mj_mapa_pendiente.duplicate(true)
+	_mj_mapa_pendiente.clear()
+	# Reintentar la selección con la biblioteca ya actualizada
+	_mj_esperando_inicio = true
+	panel_multijugador.visible = false
+	_seleccionar_mapa_de_red(mapa)
+	if _mj_esperando_inicio:
+		_on_jugar_presionado()
+
+func _on_red_partida_terminada():
+	_refrescar_hud_multijugador()
+
+func _refrescar_hud_multijugador():
+	if panel_hud_mj == null or lista_hud_mj == null:
+		return
+	if red == null or not red.activo():
+		panel_hud_mj.visible = false
+		return
+	panel_hud_mj.visible = jugando
+	if not jugando:
+		return
+	
+	var ordenados = red.lista_ordenada()
+	var mi_id := int(red._mi_id)
+	
+	# Reutiliza las filas existentes para evitar parpadeo al refrescar.
+	while lista_hud_mj.get_child_count() > ordenados.size():
+		var sobra = lista_hud_mj.get_child(lista_hud_mj.get_child_count() - 1)
+		lista_hud_mj.remove_child(sobra)
+		sobra.queue_free()
+	while lista_hud_mj.get_child_count() < ordenados.size():
+		lista_hud_mj.add_child(_crear_fila_hud_mj())
+	
+	for i in range(ordenados.size()):
+		var j: Dictionary = ordenados[i]
+		var fila = lista_hud_mj.get_child(i)
+		var es_yo := int(j.get("id", 0)) == mi_id
+		var lider := i == 0
+		
+		var lbl_pos: Label = fila.get_child(0)
+		lbl_pos.text = "%d." % (i + 1)
+		lbl_pos.modulate = Color(1.0, 0.85, 0.3) if lider else Color(0.75, 0.8, 0.9)
+		
+		var avatar: TextureRect = fila.get_child(1)
+		var tex = _textura_jugador_red(j)
+		if tex != null:
+			avatar.texture = tex
+		
+		var lbl_nombre: Label = fila.get_child(2)
+		var etiqueta = " (host)" if int(j.get("id", 0)) == 1 else ""
+		lbl_nombre.text = "%s%s" % [str(j.get("nombre", "Jugador")), etiqueta]
+		lbl_nombre.modulate = Color(0.55, 0.85, 1.0) if es_yo else Color(1, 1, 1)
+		
+		var lbl_score: Label = fila.get_child(3)
+		lbl_score.text = RankingMgr.formatear_score(int(j.get("score", 0)))
+		lbl_score.modulate = Color(1.0, 0.9, 0.45) if lider else Color(1, 1, 1)
+		
+		var lbl_combo: Label = fila.get_child(4)
+		lbl_combo.text = "%dx" % int(j.get("combo", 0))
+		
+		var lbl_acc: Label = fila.get_child(5)
+		lbl_acc.text = "%.1f%%" % (float(j.get("acc", 0.0)) * 100.0)
+
+func _crear_fila_hud_mj() -> HBoxContainer:
+	var fila = HBoxContainer.new()
+	fila.add_theme_constant_override("separation", 6)
+	fila.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	
+	var lbl_pos = Label.new()
+	lbl_pos.custom_minimum_size = Vector2(20, 0)
+	lbl_pos.add_theme_font_size_override("font_size", 14)
+	lbl_pos.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fila.add_child(lbl_pos)
+	
+	var avatar = TextureRect.new()
+	avatar.custom_minimum_size = Vector2(22, 22)
+	avatar.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	avatar.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fila.add_child(avatar)
+	
+	var lbl_nombre = Label.new()
+	lbl_nombre.add_theme_font_size_override("font_size", 14)
+	lbl_nombre.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl_nombre.clip_text = true
+	lbl_nombre.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fila.add_child(lbl_nombre)
+	
+	var lbl_score = Label.new()
+	lbl_score.add_theme_font_size_override("font_size", 14)
+	lbl_score.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl_score.custom_minimum_size = Vector2(78, 0)
+	lbl_score.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fila.add_child(lbl_score)
+	
+	var lbl_combo = Label.new()
+	lbl_combo.add_theme_font_size_override("font_size", 13)
+	lbl_combo.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl_combo.custom_minimum_size = Vector2(44, 0)
+	lbl_combo.modulate = Color(0.6, 0.9, 1.0)
+	lbl_combo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fila.add_child(lbl_combo)
+	
+	var lbl_acc = Label.new()
+	lbl_acc.add_theme_font_size_override("font_size", 13)
+	lbl_acc.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl_acc.custom_minimum_size = Vector2(52, 0)
+	lbl_acc.modulate = Color(0.7, 0.95, 0.75)
+	lbl_acc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fila.add_child(lbl_acc)
+	
+	return fila
+
+func mostrar_ranking(desde_menu: bool):
+	if panel_ranking == null:
+		return
+	rank_ver_todos = desde_menu
+	panel_ranking.visible = true
+	_refrescar_panel_ranking()
+
+func _refrescar_panel_ranking():
+	if lista_rank_vbox == null or ranking_manager == null:
+		return
+	for hijo in lista_rank_vbox.get_children():
+		hijo.queue_free()
+	
+	btn_rank_modo_mapa.disabled = rank_ver_todos
+	btn_rank_modo_todos.disabled = not rank_ver_todos
+	
+	var est = ranking_manager.obtener_estadisticas()
+	lbl_rank_stats.text = "Partidas: %d   |   Tiempo jugado: %s   |   Score total: %s   |   Mejor combo: %dx\n300: %d   100: %d   50: %d   Miss: %d" % [
+		int(est.get("partidas_jugadas", 0)),
+		RankingMgr.formatear_tiempo(float(est.get("tiempo_total_seg", 0.0))),
+		RankingMgr.formatear_score(int(est.get("score_total", 0))),
+		int(est.get("mejor_combo_global", 0)),
+		int(est.get("total_300", 0)),
+		int(est.get("total_100", 0)),
+		int(est.get("total_50", 0)),
+		int(est.get("total_miss", 0))
+	]
+	
+	var entradas = []
+	if rank_ver_todos:
+		entradas = ranking_manager.obtener_todos_mejores()
+	else:
+		if indice_mapa_sel >= 0 and indice_mapa_sel < biblioteca_mapas.size():
+			var mapa = biblioteca_mapas[indice_mapa_sel]
+			var dif = mapa["dificultades"][indice_dif_sel]
+			entradas = ranking_manager.obtener_ranking_mapa(mapa["titulo"], mapa["artista"], dif["version"])
+	
+	if entradas.is_empty():
+		var lbl_vacio = Label.new()
+		lbl_vacio.text = "Todavía no hay puntajes registrados."
+		lbl_vacio.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lbl_vacio.modulate = Color(0.7, 0.75, 0.85)
+		lista_rank_vbox.add_child(lbl_vacio)
+		return
+	
+	var pos = 1
+	for e in entradas:
+		var fila = PanelContainer.new()
+		var col_rango = RankingMgr.color_rango(str(e.get("rango", "D")))
+		fila.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.10, 0.11, 0.17, 0.9), Color(col_rango.r, col_rango.g, col_rango.b, 0.55)))
+		lista_rank_vbox.add_child(fila)
+		
+		var hb = HBoxContainer.new()
+		hb.add_theme_constant_override("separation", 10)
+		fila.add_child(hb)
+		
+		var lbl_pos = Label.new()
+		lbl_pos.text = "#%d" % pos
+		lbl_pos.custom_minimum_size = Vector2(42, 0)
+		lbl_pos.add_theme_font_size_override("font_size", 15)
+		lbl_pos.modulate = Color(0.75, 0.82, 0.92)
+		hb.add_child(lbl_pos)
+		
+		var lbl_r = Label.new()
+		lbl_r.text = str(e.get("rango", "D"))
+		lbl_r.custom_minimum_size = Vector2(34, 0)
+		lbl_r.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lbl_r.add_theme_font_size_override("font_size", 20)
+		lbl_r.modulate = col_rango
+		hb.add_child(lbl_r)
+		
+		var vinfo = VBoxContainer.new()
+		vinfo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		vinfo.add_theme_constant_override("separation", 0)
+		hb.add_child(vinfo)
+		
+		var lbl_nombre = Label.new()
+		if rank_ver_todos:
+			lbl_nombre.text = "%s - %s [%s]" % [str(e.get("titulo", "?")), str(e.get("artista", "?")), str(e.get("version", "?"))]
+		else:
+			lbl_nombre.text = "%s  |  %s" % [str(e.get("fecha", "")), RankingMgr.formatear_tiempo(float(e.get("duracion_seg", 0.0)))]
+		lbl_nombre.add_theme_font_size_override("font_size", 13)
+		lbl_nombre.modulate = Color(0.78, 0.84, 0.94)
+		lbl_nombre.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		vinfo.add_child(lbl_nombre)
+		
+		var lbl_det = Label.new()
+		lbl_det.text = "%.2f%%   |   %dx   |   300:%d 100:%d 50:%d Miss:%d" % [
+			float(e.get("accuracy", 0.0)) * 100.0,
+			int(e.get("max_combo", 0)),
+			int(e.get("c300", 0)), int(e.get("c100", 0)), int(e.get("c50", 0)), int(e.get("cmiss", 0))
+		]
+		lbl_det.add_theme_font_size_override("font_size", 12)
+		lbl_det.modulate = Color(0.62, 0.70, 0.82)
+		vinfo.add_child(lbl_det)
+		
+		var lbl_sc = Label.new()
+		lbl_sc.text = RankingMgr.formatear_score(int(e.get("score", 0)))
+		lbl_sc.custom_minimum_size = Vector2(110, 0)
+		lbl_sc.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		lbl_sc.add_theme_font_size_override("font_size", 18)
+		hb.add_child(lbl_sc)
+		
+		pos += 1
+
+func _on_jugar_presionado():
+	if indice_mapa_sel < 0 or indice_mapa_sel >= biblioteca_mapas.size():
+		return
+	var mapa = biblioteca_mapas[indice_mapa_sel]
+	var dif = mapa["dificultades"][indice_dif_sel]
+	
+	# En multijugador el mapa ya se cargo durante la fase de "preparar";
+	# recargarlo aqui perderia segundos y desincronizaria el arranque.
+	if not _mj_mapa_ya_cargado:
+		$AudioStreamPlayer.stop()
+		calcular_area_4_3()
+		limpiar_partida()
+		cargar_fondo_desde_osz(mapa["ruta"], dif["archivo"])
+		cargar_mapa_desde_osz(mapa["ruta"], dif["archivo"])
+	
+	panel_selector.visible = false
+	btn_volver.visible = true
+	musica_iniciada = false
+	retomar_preview = false
+	tiempo_espera = max(2.0, lead_in_mapa)
+	if _mj_esperando_inicio and _mj_tiempo_inicio_ms > 0:
+		# El host envia su reloj; se convierte al reloj local para que ambos
+		# jugadores empiecen exactamente en el mismo instante real.
+		var inicio_local := _mj_tiempo_inicio_ms
+		if red != null and not red.es_host:
+			inicio_local = red.reloj_local_desde_host(_mj_tiempo_inicio_ms)
+		var restante = (float(inicio_local) - float(Time.get_ticks_msec())) / 1000.0
+		# Si el reloj aun no esta sincronizado se espera un poco mas para no
+		# arrancar desfasado; el bucle de _process corrige la deriva despues.
+		if red != null and not red.es_host and not red.reloj_sincronizado():
+			restante = maxf(restante, 1.5)
+		tiempo_espera = clampf(restante, 0.0, 20.0)
+		_mj_esperando_inicio = false
+	lbl_preparate.visible = true
+	lbl_preparate.modulate.a = 1.0
+	jugando = true
+	if video_activo:
+		var vp_rep = video_player_nativo if video_es_nativo else video_player
+		if vp_rep != null and vp_rep.stream != null:
+			vp_rep.stop()
+			vp_rep.play()
+
+func volver_al_menu():
+	var desde = tiempo_jugado_seg
+	if musica_iniciada and $AudioStreamPlayer.stream != null:
+		desde = max(desde, $AudioStreamPlayer.get_playback_position())
+	
+	jugando = false
+	musica_iniciada = false
+	_mj_mapa_ya_cargado = false
+	detener_video()
+	tiempo_espera = 0.0
+	lbl_preparate.visible = false
+	limpiar_partida()
+	panel_selector.visible = true
+	btn_volver.visible = false
+	if $AudioStreamPlayer.stream != null:
+		var largo = $AudioStreamPlayer.stream.get_length()
+		if desde <= 0.0 or desde >= largo - 0.5:
+			desde = tiempo_preview_seg
+		$AudioStreamPlayer.play(clampf(desde, 0.0, max(0.0, largo - 0.5)))
+		retomar_preview = true
+
+func limpiar_partida():
+	notas_pendientes.clear()
+	combo_actual = 0
+	max_combo = 0
+	puntuacion = 0
+	conteo_300 = 0
+	conteo_100 = 0
+	conteo_50 = 0
+	conteo_miss = 0
+	valor_base_acumulado = 0.0
+	total_objetos_mapa = 0
+	objetos_resueltos = 0
+	tiempo_fin_mapa = 0.0
+	tiempo_jugado_seg = 0.0
+	partida_terminada = false
+	_hud_score_prev = -1
+	_hud_acc_prev = -1.0
+	_hud_seg_prev = -1
+	_hud_combo_prev = -1
+	if hud_juego != null:
+		hud_juego.visible = false
+	if panel_resultados != null:
+		panel_resultados.visible = false
+	for hijo in contenedor_notas.get_children():
+		hijo.queue_free()
+
+func terminar_partida():
+	if partida_terminada:
+		return
+	partida_terminada = true
+	jugando = false
+	musica_iniciada = false
+	$AudioStreamPlayer.stop()
+	detener_video()
+	if hud_juego != null:
+		hud_juego.visible = false
+	if lbl_preparate != null:
+		lbl_preparate.visible = false
+	if btn_volver != null:
+		btn_volver.visible = false
+	for hijo in contenedor_notas.get_children():
+		hijo.queue_free()
+	
+	var acc = calcular_accuracy()
+	var rango = RankingMgr.calcular_rango(conteo_300, conteo_100, conteo_50, conteo_miss)
+	var titulo = "?"
+	var artista = "?"
+	var version = "?"
+	if indice_mapa_sel >= 0 and indice_mapa_sel < biblioteca_mapas.size():
+		var mapa = biblioteca_mapas[indice_mapa_sel]
+		titulo = mapa["titulo"]
+		artista = mapa["artista"]
+		version = mapa["dificultades"][indice_dif_sel]["version"]
+	
+	if ranking_manager != null:
+		ranking_manager.registrar_partida(titulo, artista, version, puntuacion, acc, max_combo,
+			conteo_300, conteo_100, conteo_50, conteo_miss, tiempo_jugado_seg)
+	
+	if perfil_manager != null:
+		perfil_manager.sumar_estadisticas(perfil_manager.id_activo, puntuacion, max_combo,
+			conteo_300, conteo_100, conteo_50, conteo_miss, tiempo_jugado_seg)
+	
+	if lbl_res_titulo != null:
+		lbl_res_titulo.text = "%s - %s [%s]" % [titulo, artista, version]
+		lbl_res_rango.text = rango
+		lbl_res_rango.modulate = RankingMgr.color_rango(rango)
+		lbl_res_score.text = RankingMgr.formatear_score(puntuacion)
+		lbl_res_acc.text = "Accuracy: %.2f%%" % (acc * 100.0)
+		lbl_res_combo.text = "Combo máximo: %dx" % max_combo
+		lbl_res_tiempo.text = "Duración: %s" % RankingMgr.formatear_tiempo(tiempo_jugado_seg)
+		lbl_res_conteos.text = "300: %d    100: %d    50: %d    Miss: %d" % [conteo_300, conteo_100, conteo_50, conteo_miss]
+	
+	if lista_res_ranking != null and ranking_manager != null:
+		for hijo in lista_res_ranking.get_children():
+			hijo.queue_free()
+		var entradas = ranking_manager.obtener_ranking_mapa(titulo, artista, version)
+		var pos = 1
+		for e in entradas:
+			var lbl_e = Label.new()
+			lbl_e.text = "#%d   %s   %s   %.2f%%   %dx" % [
+				pos, str(e.get("rango", "D")), RankingMgr.formatear_score(int(e.get("score", 0))),
+				float(e.get("accuracy", 0.0)) * 100.0, int(e.get("max_combo", 0))
+			]
+			lbl_e.add_theme_font_size_override("font_size", 13)
+			lbl_e.modulate = RankingMgr.color_rango(str(e.get("rango", "D")))
+			lista_res_ranking.add_child(lbl_e)
+			pos += 1
+	
+	if panel_resultados != null:
+		panel_resultados.visible = true
+	
+	if red != null and red.activo():
+		red.enviar_puntaje(puntuacion, max_combo, acc)
+		if red.es_host:
+			red.finalizar_partida()
+
+func _unhandled_input(event):
+	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		_manejar_atras()
+
+func _notification(que: int):
+	if que == NOTIFICATION_WM_GO_BACK_REQUEST:
+		_manejar_atras()
+	elif que == NOTIFICATION_APPLICATION_FOCUS_OUT or que == NOTIFICATION_APPLICATION_PAUSED:
+		if jugando and not get_tree().paused:
+			get_tree().paused = true
+			if $AudioStreamPlayer.playing:
+				$AudioStreamPlayer.stream_paused = true
+	elif que == NOTIFICATION_APPLICATION_FOCUS_IN or que == NOTIFICATION_APPLICATION_RESUMED:
+		forzar_horizontal()
+		if cursor_osu != null:
+			cursor_osu.establecer_pausado(false)
+		if jugando and get_tree().paused:
+			get_tree().paused = false
+			$AudioStreamPlayer.stream_paused = false
+
+func _manejar_atras():
+	if jugando:
+		volver_al_menu()
+	elif panel_opciones != null and panel_opciones.visible:
+		panel_opciones.visible = false
+	elif panel_multijugador != null and panel_multijugador.visible:
+		panel_multijugador.visible = false
+	elif panel_perfiles != null and panel_perfiles.visible:
+		panel_perfiles.visible = false
+	elif ventana_osu != null and ventana_osu.visible:
+		ventana_osu.visible = false
+	elif panel_selector != null and panel_selector.visible:
+		mostrar_menu_principal()
+
+func calcular_area_4_3():
+	var tam_pantalla = get_viewport_rect().size
+	var alto_juego = tam_pantalla.y * 0.82
+	var ancho_juego = alto_juego * (4.0 / 3.0)
+	if ancho_juego > tam_pantalla.x * 0.90:
+		ancho_juego = tam_pantalla.x * 0.90
+		alto_juego = ancho_juego * (3.0 / 4.0)
+	escala_campo = ancho_juego / 512.0
+	margen_campo = (tam_pantalla - Vector2(ancho_juego, alto_juego)) / 2.0
+	rect_campo = Rect2(margen_campo, Vector2(ancho_juego, alto_juego))
+	ajustar_fondo_a_pantalla()
+	ajustar_video_a_pantalla()
+	queue_redraw()
+
+func _draw():
+	if jugando and (skin_manager == null or skin_manager.mostrar_borde_campo):
+		draw_rect(rect_campo, Color(1, 1, 1, 0.18), false, 2.0)
+
+func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String):
+	var zip = ZIPReader.new()
+	if zip.open(ruta) != OK:
+		return
+	var texto_osu = zip.read_file(archivo_osu_interno).get_string_from_utf8()
+	var seccion = ""
+	var cs: float = 4.0
+	var ar: float = 5.0
+	var slider_mult: float = 1.4
+	var timing_points = []
+	var num_combo: int = 1
+	var idx_color: int = 0
+	lead_in_mapa = 2.0
+	
+	for linea_cruda in texto_osu.split("\n"):
+		var linea = linea_cruda.strip_edges()
+		if linea == "" or linea.begins_with("//"):
+			continue
+		if linea.begins_with("[") and linea.ends_with("]"):
+			seccion = linea
+			continue
+		if seccion == "[General]" and linea.begins_with("AudioLeadIn:"):
+			lead_in_mapa = max(2.0, float(linea.split(":", true, 1)[1].strip_edges()) / 1000.0)
+		elif seccion == "[Difficulty]":
+			if linea.begins_with("CircleSize:"):
+				cs = float(linea.split(":", true, 1)[1])
+			elif linea.begins_with("ApproachRate:"):
+				ar = float(linea.split(":", true, 1)[1])
+			elif linea.begins_with("SliderMultiplier:"):
+				slider_mult = float(linea.split(":", true, 1)[1])
+		elif seccion == "[TimingPoints]":
+			var tp = linea.split(",")
+			if tp.size() >= 2:
+				var beat_len = float(tp[1])
+				if beat_len != 0.0:
+					timing_points.append([float(tp[0]) / 1000.0, beat_len])
+		elif seccion == "[HitObjects]":
+			var partes = linea.split(",")
+			if partes.size() >= 4:
+				var x = float(partes[0])
+				var y = float(partes[1])
+				var tiempo_seg = float(partes[2]) / 1000.0
+				var tipo = int(partes[3])
+				if (tipo & 4) != 0:
+					num_combo = 1
+					idx_color = (idx_color + 1) % colores_combo.size()
+				else:
+					num_combo += 1
+				var es_slider = (tipo & 2) != 0
+				var es_spinner = (tipo & 8) != 0 and not es_slider and (tipo & 1) == 0
+				var dur_spinner = 1.0
+				var pos_inicio = margen_campo + Vector2(x, y) * escala_campo
+				if es_spinner:
+					pos_inicio = margen_campo + Vector2(256.0, 192.0) * escala_campo
+					if partes.size() >= 6:
+						dur_spinner = max(0.25, (float(partes[5]) / 1000.0) - tiempo_seg)
+				var puntos_locales = PackedVector2Array()
+				var duracion = 0.0
+				var reps = 1
+				var ticks_slider = 1
+				if es_slider and partes.size() >= 8:
+					var puntos_crudos = [Vector2.ZERO]
+					var curva_datos = partes[5].split("|")
+					var tipo_curva = curva_datos[0]
+					for i in range(1, curva_datos.size()):
+						var coords = curva_datos[i].split(":")
+						if coords.size() == 2:
+							var p_glob = margen_campo + Vector2(float(coords[0]), float(coords[1])) * escala_campo
+							puntos_crudos.append(p_glob - pos_inicio)
+					reps = max(1, int(partes[6]))
+					var largo_pixeles = float(partes[7]) * escala_campo
+					var curva_suave = construir_curva_slider(tipo_curva, puntos_crudos)
+					puntos_locales = recortar_puntos_slider(curva_suave, largo_pixeles)
+					var datos_tp = obtener_datos_timing(timing_points, tiempo_seg)
+					duracion = max(0.05, (float(partes[7]) / (slider_mult * 100.0 * datos_tp[1])) * (datos_tp[0] / 1000.0) * reps)
+					# Un tick de combo por beat a lo largo del recorrido completo.
+					# Se usa floor para que el primer tick caiga en el primer beat
+					# completo: un slider de 1 beat no tiene ticks de cuerpo (solo
+					# cabeza y cola), igual que en osu!stable.
+					var beat_seg = max(0.05, (datos_tp[0] / 1000.0))
+					ticks_slider = maxi(0, int(floor(duracion / beat_seg)))
+				notas_pendientes.append({
+					"tiempo": tiempo_seg, "pos": pos_inicio, "combo": num_combo,
+					"color": colores_combo[idx_color], "es_slider": es_slider,
+					"puntos": puntos_locales, "duracion": duracion, "repeticiones": reps,
+					"ticks": ticks_slider,
+					"es_spinner": es_spinner, "dur_spinner": dur_spinner
+				})
+	zip.close()
+	radio_escalado = (54.4 - 4.48 * cs) * escala_campo
+	total_objetos_mapa = notas_pendientes.size()
+	tiempo_fin_mapa = 0.0
+	for n in notas_pendientes:
+		var fin_n = float(n["tiempo"])
+		if n["es_slider"]:
+			fin_n += float(n["duracion"])
+		elif n["es_spinner"]:
+			fin_n += float(n["dur_spinner"])
+		tiempo_fin_mapa = maxf(tiempo_fin_mapa, fin_n)
+	tiempo_fin_mapa += 1.5
+	if ar < 5.0:
+		tiempo_preempt = (1200.0 + 600.0 * (5.0 - ar) / 5.0) / 1000.0
+	elif ar > 5.0:
+		tiempo_preempt = (1200.0 - 750.0 * (ar - 5.0) / 5.0) / 1000.0
+	else:
+		tiempo_preempt = 1.2
+
+func construir_curva_slider(tipo: String, puntos: Array) -> PackedVector2Array:
+	if puntos.size() < 2:
+		return PackedVector2Array(puntos)
+	if tipo == "L":
+		return _limpiar_puntos_slider(PackedVector2Array(puntos))
+	if tipo == "P" and puntos.size() == 3:
+		return _limpiar_puntos_slider(evaluar_arco_circular(puntos[0], puntos[1], puntos[2], 0))
+	var resultado = PackedVector2Array()
+	var tramo = [puntos[0]]
+	for i in range(1, puntos.size()):
+		if puntos[i].distance_to(puntos[i - 1]) < 0.5:
+			resultado.append_array(evaluar_bezier(tramo, _pasos_bezier_adaptativos(tramo)))
+			tramo = [puntos[i]]
+		else:
+			tramo.append(puntos[i])
+	resultado.append_array(evaluar_bezier(tramo, _pasos_bezier_adaptativos(tramo)))
+	return _limpiar_puntos_slider(resultado)
+
+func _pasos_bezier_adaptativos(ctrl: Array) -> int:
+	var largo = 0.0
+	for i in range(1, ctrl.size()):
+		largo += ctrl[i - 1].distance_to(ctrl[i])
+	return clampi(int(largo / 5.0), 16, 64)
+
+func _limpiar_puntos_slider(puntos: PackedVector2Array) -> PackedVector2Array:
+	if puntos.size() <= 2:
+		return puntos
+	var limpio = PackedVector2Array()
+	limpio.append(puntos[0])
+	for i in range(1, puntos.size() - 1):
+		if puntos[i].distance_to(limpio[limpio.size() - 1]) >= 2.0:
+			limpio.append(puntos[i])
+	var ultimo = puntos[puntos.size() - 1]
+	if ultimo.distance_to(limpio[limpio.size() - 1]) >= 0.5 or limpio.size() == 1:
+		limpio.append(ultimo)
+	return limpio
+
+func evaluar_arco_circular(p0: Vector2, p1: Vector2, p2: Vector2, pasos: int) -> PackedVector2Array:
+	var d = 2.0 * (p0.x * (p1.y - p2.y) + p1.x * (p2.y - p0.y) + p2.x * (p0.y - p1.y))
+	if abs(d) < 0.001:
+		return PackedVector2Array([p0, p2])
+	var p0_sq = p0.length_squared()
+	var p1_sq = p1.length_squared()
+	var p2_sq = p2.length_squared()
+	var ux = (p0_sq * (p1.y - p2.y) + p1_sq * (p2.y - p0.y) + p2_sq * (p0.y - p1.y)) / d
+	var uy = (p0_sq * (p2.x - p1.x) + p1_sq * (p0.x - p2.x) + p2_sq * (p1.x - p0.x)) / d
+	var centro = Vector2(ux, uy)
+	var rad = centro.distance_to(p0)
+	if rad > 8000.0:
+		return PackedVector2Array([p0, p2])
+	var a0 = (p0 - centro).angle()
+	var a2 = (p2 - centro).angle()
+	var cruz = (p1 - p0).cross(p2 - p0)
+	var barrido = fposmod(a2 - a0, TAU) if cruz > 0.0 else -fposmod(a0 - a2, TAU)
+	var pasos_reales = pasos if pasos > 0 else clampi(int(abs(barrido) * rad / 4.0), 20, 72)
+	var salida = PackedVector2Array()
+	for s in range(pasos_reales + 1):
+		var ang = a0 + barrido * (float(s) / float(pasos_reales))
+		salida.append(centro + Vector2(cos(ang), sin(ang)) * rad)
+	return salida
+
+func evaluar_bezier(ctrl: Array, pasos: int) -> PackedVector2Array:
+	var salida = PackedVector2Array()
+	if ctrl.size() == 1:
+		salida.append(ctrl[0])
+		return salida
+	for s in range(pasos + 1):
+		var t = float(s) / float(pasos)
+		var temp = ctrl.duplicate()
+		var n = temp.size()
+		for r in range(1, n):
+			for i in range(n - r):
+				temp[i] = temp[i].lerp(temp[i + 1], t)
+		salida.append(temp[0])
+	return salida
+
+func obtener_datos_timing(tps: Array, t_seg: float) -> Array:
+	var beat_actual = 500.0
+	var sv_actual = 1.0
+	for tp in tps:
+		if tp[0] <= t_seg + 0.01:
+			if tp[1] > 0.0:
+				beat_actual = tp[1]
+				sv_actual = 1.0
+			else:
+				sv_actual = clamp(-100.0 / tp[1], 0.1, 10.0)
+		else:
+			break
+	return [beat_actual, sv_actual]
+
+func recortar_puntos_slider(puntos: PackedVector2Array, largo_max: float) -> PackedVector2Array:
+	var resultado = PackedVector2Array()
+	if puntos.is_empty():
+		return resultado
+	resultado.append(puntos[0])
+	var acumulado = 0.0
+	for i in range(1, puntos.size()):
+		var seg = puntos[i - 1].distance_to(puntos[i])
+		if acumulado + seg >= largo_max:
+			var resto = largo_max - acumulado
+			var f = resto / max(seg, 0.001)
+			resultado.append(puntos[i - 1].lerp(puntos[i], f))
+			break
+		resultado.append(puntos[i])
+		acumulado += seg
+	return resultado
+
+func sincronizar_video(tiempo: float):
+	if not video_activo:
+		return
+	var vp = video_player_nativo if video_es_nativo else video_player
+	if vp == null or vp.stream == null:
+		return
+	if not vp.is_playing():
+		return
+	var pos_video = vp.stream_position
+	if absf(pos_video - tiempo) > 0.35:
+		vp.stream_position = clampf(tiempo, 0.0, vp.get_stream_length())
+
+func calcular_accuracy() -> float:
+	var total = conteo_300 + conteo_100 + conteo_50 + conteo_miss
+	if total <= 0:
+		return 0.0
+	return float(300 * conteo_300 + 100 * conteo_100 + 50 * conteo_50) / float(300 * total)
+
+func actualizar_score_v1():
+	var total = conteo_300 + conteo_100 + conteo_50 + conteo_miss
+	if total <= 0:
+		puntuacion = 0
+		return
+	var acc = calcular_accuracy()
+	var mult = clampf(float(max_combo) / 1000.0, 0.0, 1.0)
+	var base = valor_base_acumulado
+	if base <= 0.0:
+		base = float(300 * total)
+	puntuacion = int(round(base * (1.0 + mult) * acc * 1000.0))
+
+func _enviar_puntaje_red(delta: float):
+	if red == null or not red.activo():
+		return
+	_mj_ultimo_envio += delta
+	if _mj_ultimo_envio < 0.25:
+		return
+	_mj_ultimo_envio = 0.0
+	var acc = calcular_accuracy()
+	if puntuacion == _mj_ultimo_score and max_combo == _mj_ultimo_combo and is_equal_approx(acc, _mj_ultima_acc):
+		return
+	_mj_ultimo_score = puntuacion
+	_mj_ultimo_combo = max_combo
+	_mj_ultima_acc = acc
+	red.enviar_puntaje(puntuacion, max_combo, acc)
+
+func _on_slider_tick(_pos: Vector2):
+	combo_actual += 1
+	max_combo = maxi(max_combo, combo_actual)
+	valor_base_acumulado += 30.0
+	actualizar_score_v1()
+	reproducir_hitsound()
+
+func _on_nota_resuelta(puntos: int, texto: String, pos: Vector2):
+	if puntos > 0:
+		combo_actual += 1
+		max_combo = maxi(max_combo, combo_actual)
+		valor_base_acumulado += float(puntos)
+		reproducir_hitsound()
+	else:
+		combo_actual = 0
+	
+	match texto:
+		"300": conteo_300 += 1
+		"100": conteo_100 += 1
+		"50": conteo_50 += 1
+		_: conteo_miss += 1
+	actualizar_score_v1()
+	
+	var clave_hit = "hit" + ("0" if texto == "MISS" else texto)
+	var tex_hit = skin_manager.obtener_textura(clave_hit) if skin_manager != null else null
+	if tex_hit != null:
+		var sp = Sprite2D.new()
+		sp.texture = tex_hit["tex"]
+		sp.position = pos
+		var mult_hd = 0.5 if tex_hit["hd"] else 1.0
+		var esc_base = (radio_escalado / 59.0) * mult_hd * 0.85
+		sp.scale = Vector2(esc_base * 0.7, esc_base * 0.7)
+		add_child(sp)
+		var tw_sp = create_tween()
+		tw_sp.tween_property(sp, "scale", Vector2(esc_base * 1.1, esc_base * 1.1), 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw_sp.tween_property(sp, "modulate:a", 0.0, 0.28)
+		tw_sp.tween_callback(sp.queue_free)
+		return
+		
+	var lbl = Label.new()
+	lbl.text = texto
+	lbl.position = pos - Vector2(15, 15)
+	if texto == "300":
+		lbl.modulate = Color(0.3, 0.9, 1.0)
+	elif texto == "100":
+		lbl.modulate = Color(0.3, 1.0, 0.4)
+	elif texto == "50":
+		lbl.modulate = Color(1.0, 0.8, 0.2)
+	else:
+		lbl.modulate = Color(1.0, 0.25, 0.25)
+	add_child(lbl)
+	var tween = create_tween()
+	tween.tween_property(lbl, "position:y", lbl.position.y - 25.0, 0.4)
+	tween.parallel().tween_property(lbl, "modulate:a", 0.0, 0.4)
+	tween.tween_callback(lbl.queue_free)
+
+var _fps_mostrado: int = -1
+var _hud_score_prev: int = -1
+var _hud_acc_prev: float = -1.0
+var _hud_seg_prev: int = -1
+var _hud_combo_prev: int = -1
+
+func _process(delta):
+	var fps = Engine.get_frames_per_second()
+	if fps != _fps_mostrado:
+		_fps_mostrado = fps
+		lbl_fps.text = "%d FPS" % fps
+		lbl_fps.modulate = Color(0.4, 1.0, 0.5) if fps >= 55 else Color(1.0, 0.8, 0.2)
+	
+	if not jugando:
+		if panel_menu_principal != null and panel_menu_principal.visible and lbl_logo_titulo != null:
+			var pulso = 0.88 + 0.12 * sin(Time.get_ticks_msec() * 0.004)
+			lbl_logo_titulo.modulate = Color(0.45 * pulso, 0.88 * pulso, 1.0)
+		if $AudioStreamPlayer.stream != null and not $AudioStreamPlayer.playing:
+			if retomar_preview:
+				retomar_preview = false
+			else:
+				$AudioStreamPlayer.play(tiempo_preview_seg)
+		return
+		
+	var tiempo: float = 0.0
+	if not musica_iniciada:
+		tiempo_espera -= delta
+		lbl_preparate.visible = true
+		if tiempo_espera > 0.0:
+			lbl_preparate.text = "%d" % int(ceil(tiempo_espera))
+		else:
+			lbl_preparate.text = "¡YA!"
+		lbl_preparate.modulate.a = clamp(tiempo_espera / 0.4, 0.0, 1.0)
+		if tiempo_espera <= 0.0:
+			musica_iniciada = true
+			lbl_preparate.visible = false
+			$AudioStreamPlayer.play(0.0)
+			tiempo = 0.0
+		else:
+			tiempo = -tiempo_espera
+	else:
+		tiempo = $AudioStreamPlayer.get_playback_position() + AudioServer.get_time_since_last_mix()
+		tiempo -= AudioServer.get_output_latency()
+		tiempo = max(0.0, tiempo)
+		# En multijugador se corrige la deriva contra el reloj compartido para
+		# que los golpes y sliders coincidan en ambos lados.
+		if red != null and red.activo() and _mj_tiempo_inicio_ms > 0:
+			var inicio_local := _mj_tiempo_inicio_ms
+			if not red.es_host:
+				inicio_local = red.reloj_local_desde_host(_mj_tiempo_inicio_ms)
+			var esperado = (float(Time.get_ticks_msec()) - float(inicio_local)) / 1000.0
+			if esperado > 0.0:
+				var deriva = esperado - tiempo
+				if abs(deriva) > 0.12:
+					tiempo = esperado
+					$AudioStreamPlayer.seek(esperado)
+		
+	if hud_juego != null:
+		hud_juego.visible = true
+		if puntuacion != _hud_score_prev:
+			_hud_score_prev = puntuacion
+			lbl_hud_score.text = RankingMgr.formatear_score(puntuacion)
+		var acc_actual = calcular_accuracy()
+		if not is_equal_approx(acc_actual, _hud_acc_prev):
+			_hud_acc_prev = acc_actual
+			lbl_hud_acc.text = "%.2f%%" % (acc_actual * 100.0)
+		var seg_actual = int(max(0.0, tiempo))
+		if seg_actual != _hud_seg_prev:
+			_hud_seg_prev = seg_actual
+			lbl_hud_tiempo.text = "%s / %s" % [RankingMgr.formatear_tiempo(max(0.0, tiempo)), RankingMgr.formatear_tiempo(tiempo_fin_mapa)]
+		if combo_actual != _hud_combo_prev:
+			_hud_combo_prev = combo_actual
+			if combo_actual >= 2:
+				lbl_hud_combo.text = "%dx" % combo_actual
+				lbl_hud_combo.modulate = colores_combo[mini((combo_actual / 25) % colores_combo.size(), colores_combo.size() - 1)]
+			else:
+				lbl_hud_combo.text = ""
+	
+	if musica_iniciada:
+		tiempo_jugado_seg = max(tiempo_jugado_seg, tiempo)
+		sincronizar_video(tiempo)
+		_enviar_puntaje_red(delta)
+	
+	if red != null and red.activo():
+		_mj_ultimo_refresco_hud += delta
+		if _mj_ultimo_refresco_hud >= 0.2:
+			_mj_ultimo_refresco_hud = 0.0
+			_refrescar_hud_multijugador()
+	
+	if musica_iniciada and not partida_terminada:
+		var fin_audio = $AudioStreamPlayer.stream.get_length() if $AudioStreamPlayer.stream != null else 0.0
+		var fin_real = max(tiempo_fin_mapa, fin_audio)
+		var sin_notas = contenedor_notas.get_child_count() == 0 and notas_pendientes.is_empty()
+		if (fin_real > 0.0 and tiempo >= fin_real - 0.05) or (sin_notas and tiempo >= tiempo_fin_mapa and tiempo_fin_mapa > 0.0):
+			terminar_partida()
+			return
+	
+	while notas_pendientes.size() > 0 and tiempo >= notas_pendientes[0]["tiempo"] - tiempo_preempt:
+		var datos = notas_pendientes.pop_front()
+		var nueva_nota = escena_nota.instantiate()
+		nueva_nota.tiempo_objetivo = datos["tiempo"]
+		nueva_nota.tiempo_aparicion = tiempo_preempt
+		nueva_nota.position = datos["pos"]
+		nueva_nota.radio = radio_escalado
+		nueva_nota.numero_combo = datos["combo"]
+		nueva_nota.color_combo = datos["color"]
+		nueva_nota.es_slider = datos["es_slider"]
+		nueva_nota.puntos_slider = datos["puntos"]
+		nueva_nota.duracion_slider = datos["duracion"]
+		nueva_nota.repeticiones = datos["repeticiones"]
+		nueva_nota.total_ticks_slider = int(datos.get("ticks", 1))
+		nueva_nota.es_spinner = datos["es_spinner"]
+		nueva_nota.duracion_spinner = datos["dur_spinner"]
+		nueva_nota.nota_resuelta.connect(_on_nota_resuelta)
+		nueva_nota.slider_tick.connect(_on_slider_tick)
+		contenedor_notas.add_child(nueva_nota)
+		contenedor_notas.move_child(nueva_nota, 0)
+		
+	for hijo in contenedor_notas.get_children():
+		hijo.actualizar(tiempo)

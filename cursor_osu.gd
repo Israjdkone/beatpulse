@@ -1,0 +1,166 @@
+class_name CursorOsu
+extends CanvasLayer
+
+const EntradaMgr = preload("res://entrada_juego.gd")
+
+var lienzo: Node2D
+var pos_cursor: Vector2 = Vector2.ZERO
+var angulo_cursor: float = 0.0
+var escala_clic: float = 1.0
+var estela: Array = [] # Array de {"pos": Vector2, "edad": float}
+var pausado: bool = false
+var ultimo_spawn_estela: Vector2 = Vector2.ZERO
+
+const VIDA_ESTELA = 0.22
+
+func _ready():
+	layer = 100
+	lienzo = Node2D.new()
+	lienzo.draw.connect(_on_dibujar)
+	add_child(lienzo)
+	_ocultar_mouse_nativo()
+
+func _exit_tree():
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+
+func _ocultar_mouse_nativo():
+	# En móvil no hay mouse real: ocultarlo no hace nada y en algunos
+	# dispositivos provoca que el puntero del sistema quede visible.
+	if OS.has_feature("mobile"):
+		return
+	Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
+
+## El mouse nativo se oculta siempre que el cursor propio esté activo.
+## Se reaplica cada frame porque el sistema puede restaurarlo al cambiar
+## de ventana, al abrir/cerrar diálogos o al perder el foco.
+func _mantener_mouse_oculto():
+	if pausado:
+		return
+	if OS.has_feature("mobile"):
+		return
+	if Input.get_mouse_mode() != Input.MOUSE_MODE_HIDDEN:
+		Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
+
+func establecer_pausado(valor: bool):
+	pausado = valor
+	if pausado:
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		lienzo.visible = false
+	else:
+		_ocultar_mouse_nativo()
+		lienzo.visible = true
+
+## Fuerza el estado correcto del puntero del sistema. Se llama al cerrar
+## cualquier diálogo para que el cursor nativo no se quede visible.
+func reafirmar_estado():
+	if pausado:
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		lienzo.visible = false
+	else:
+		_ocultar_mouse_nativo()
+		lienzo.visible = true
+
+func _process(delta: float):
+	if pausado:
+		return
+	_mantener_mouse_oculto()
+		
+	var sm = SkinManager.instancia
+	var pos_actual = _posicion_entrada()
+	pos_cursor = pos_actual
+	
+	var presionado = _esta_presionando()
+	var puede_expandir = sm == null or (sm.expandir_cursor and (not sm.es_skin_personalizada or sm.skin_cursor_expandir))
+	var objetivo_escala = 1.28 if (presionado and puede_expandir) else 1.0
+	escala_clic = lerp(escala_clic, objetivo_escala, clamp(delta * 22.0, 0.0, 1.0))
+	
+	var puede_rotar = sm == null or (sm.rotar_cursor and (not sm.es_skin_personalizada or sm.skin_cursor_rotar))
+	if puede_rotar:
+		angulo_cursor = fmod(angulo_cursor + delta * 1.4, TAU)
+	else:
+		angulo_cursor = 0.0
+		
+	var usar_estela = sm == null or sm.estela_cursor
+	if usar_estela:
+		if ultimo_spawn_estela.distance_to(pos_actual) >= 3.5:
+			estela.append({"pos": pos_actual, "edad": 0.0})
+			ultimo_spawn_estela = pos_actual
+		for i in range(estela.size() - 1, -1, -1):
+			estela[i]["edad"] += delta
+			if estela[i]["edad"] >= VIDA_ESTELA:
+				estela.remove_at(i)
+	else:
+		estela.clear()
+		
+	lienzo.queue_redraw()
+
+func _notification(que: int):
+	if que == NOTIFICATION_APPLICATION_FOCUS_IN or que == NOTIFICATION_WM_WINDOW_FOCUS_IN:
+		if not pausado:
+			_ocultar_mouse_nativo()
+
+func _posicion_entrada() -> Vector2:
+	var e = EntradaMgr.instancia
+	if e != null:
+		var p = e.posicion_ultimo_puntero()
+		if p.x > -90000.0:
+			return p
+	return get_viewport().get_mouse_position()
+
+func _esta_presionando() -> bool:
+	var e = EntradaMgr.instancia
+	if e != null:
+		return e.hay_presion()
+	return Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_Z) or Input.is_key_pressed(KEY_X)
+
+func _on_dibujar():
+	if pausado:
+		return
+	var sm = SkinManager.instancia
+	var tam_cfg = sm.tamano_cursor if sm != null else 1.0
+	var escala_total = tam_cfg * escala_clic
+	
+	var tex_cursor = sm.obtener_textura("cursor") if sm != null else null
+	var tex_trail = sm.obtener_textura("cursortrail") if sm != null else null
+	var tex_middle = sm.obtener_textura("cursormiddle") if sm != null else null
+	
+	# 1. Estela del cursor
+	if sm == null or sm.estela_cursor:
+		for pt in estela:
+			var f = 1.0 - clamp(pt["edad"] / VIDA_ESTELA, 0.0, 1.0)
+			if tex_trail != null:
+				var tex: Texture2D = tex_trail["tex"]
+				var mult_hd = 0.5 if tex_trail["hd"] else 1.0
+				var sz = tex.get_size() * mult_hd * tam_cfg * (0.65 + 0.35 * f)
+				var rect = Rect2(pt["pos"] - sz * 0.5, sz)
+				lienzo.draw_texture_rect(tex, rect, false, Color(1, 1, 1, f * 0.55))
+			else:
+				var r_est = 9.0 * tam_cfg * f
+				lienzo.draw_circle(pt["pos"], r_est, Color(0.30, 0.85, 1.0, f * 0.32))
+				
+	# 2. Cursor principal
+	if tex_cursor != null:
+		var tex_c: Texture2D = tex_cursor["tex"]
+		var mult_hd = 0.5 if tex_cursor["hd"] else 1.0
+		var sz = tex_c.get_size() * mult_hd * escala_total
+		var centrado = sm.skin_cursor_centrado if sm != null else true
+		
+		lienzo.draw_set_transform(pos_cursor, angulo_cursor, Vector2.ONE)
+		var offset = -sz * 0.5 if centrado else Vector2.ZERO
+		lienzo.draw_texture_rect(tex_c, Rect2(offset, sz), false, Color.WHITE)
+		lienzo.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		
+		if tex_middle != null:
+			var tex_m: Texture2D = tex_middle["tex"]
+			var m_hd = 0.5 if tex_middle["hd"] else 1.0
+			var sz_m = tex_m.get_size() * m_hd * escala_total
+			lienzo.draw_texture_rect(tex_m, Rect2(pos_cursor - sz_m * 0.5, sz_m), false, Color.WHITE)
+	else:
+		# Cursor procedural estilo osu!/Beatpulse
+		var r_ext = 15.0 * escala_total
+		var r_int = 4.5 * escala_total
+		lienzo.draw_circle(pos_cursor, r_ext + 2.5 * escala_total, Color(0.25, 0.80, 1.0, 0.22))
+		lienzo.draw_arc(pos_cursor, r_ext, 0.0, TAU, 32, Color(1.0, 1.0, 1.0, 0.95), 2.5 * tam_cfg, true)
+		lienzo.draw_arc(pos_cursor, r_ext * 0.72, angulo_cursor, angulo_cursor + PI * 1.35, 24, Color(0.30, 0.85, 1.0, 0.9), 2.0 * tam_cfg, true)
+		lienzo.draw_circle(pos_cursor, r_int, Color(1.0, 0.35, 0.65, 1.0))
+		lienzo.draw_circle(pos_cursor, r_int * 0.45, Color(1.0, 1.0, 1.0, 1.0))

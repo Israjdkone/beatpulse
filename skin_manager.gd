@@ -1,0 +1,385 @@
+class_name SkinManager
+extends Node
+
+signal skin_cambiada
+signal config_cambiada
+
+static var instancia: SkinManager = null
+
+const RUTA_CONFIG = "user://config.cfg"
+const DIR_SKINS = "user://skins"
+
+# --- Configuración gráfica y de usuario ---
+var skin_activa: String = "Default"
+var opacidad_fondo: float = 0.72
+var tamano_cursor: float = 1.0
+var estela_cursor: bool = true
+var rotar_cursor: bool = true
+var expandir_cursor: bool = true
+var mostrar_fps: bool = true
+var mostrar_borde_campo: bool = true
+var mostrar_videos: bool = true
+var pantalla_completa: bool = false
+var volumen_musica: float = 0.85
+var volumen_efectos: float = 0.85
+
+# --- Datos de la skin cargada ---
+var es_skin_personalizada: bool = false
+var skin_cursor_rotar: bool = true
+var skin_cursor_expandir: bool = true
+var skin_cursor_centrado: bool = true
+var hitcircle_prefix: String = "default"
+var hitcircle_overlap: int = -2
+
+var colores_combo: Array[Color] = [
+	Color(0.20, 0.65, 1.00),
+	Color(1.00, 0.35, 0.55),
+	Color(0.30, 0.85, 0.45),
+	Color(0.95, 0.65, 0.15)
+]
+var color_borde_slider: Color = Color(1.0, 1.0, 1.0, 0.85)
+var tiene_track_override: bool = false
+var color_track_slider: Color = Color(0.15, 0.15, 0.2, 0.95)
+
+# Cada entrada en texturas es {"tex": ImageTexture, "hd": bool} o null
+var texturas: Dictionary = {}
+var digitos_combo: Array = [] # Array de 10 entradas {"tex": ImageTexture, "hd": bool} o null
+var hitsound_normal: AudioStream = null
+
+func _enter_tree():
+	instancia = self
+
+func _ready():
+	DirAccess.make_dir_recursive_absolute(DIR_SKINS)
+	cargar_config()
+	cargar_skin(skin_activa)
+
+func cargar_config():
+	var cfg = ConfigFile.new()
+	if cfg.load(RUTA_CONFIG) == OK:
+		skin_activa = str(cfg.get_value("general", "skin_activa", "Default"))
+		opacidad_fondo = clamp(float(cfg.get_value("graficos", "opacidad_fondo", 0.72)), 0.0, 1.0)
+		tamano_cursor = clamp(float(cfg.get_value("graficos", "tamano_cursor", 1.0)), 0.4, 2.5)
+		estela_cursor = bool(cfg.get_value("graficos", "estela_cursor", true))
+		rotar_cursor = bool(cfg.get_value("graficos", "rotar_cursor", true))
+		expandir_cursor = bool(cfg.get_value("graficos", "expandir_cursor", true))
+		mostrar_fps = bool(cfg.get_value("graficos", "mostrar_fps", true))
+		mostrar_borde_campo = bool(cfg.get_value("graficos", "mostrar_borde_campo", true))
+		mostrar_videos = bool(cfg.get_value("graficos", "mostrar_videos", true))
+		pantalla_completa = bool(cfg.get_value("graficos", "pantalla_completa", false))
+		volumen_musica = clamp(float(cfg.get_value("audio", "volumen_musica", 0.85)), 0.0, 1.0)
+		volumen_efectos = clamp(float(cfg.get_value("audio", "volumen_efectos", 0.85)), 0.0, 1.0)
+	aplicar_modo_pantalla()
+
+func guardar_config():
+	var cfg = ConfigFile.new()
+	cfg.set_value("general", "skin_activa", skin_activa)
+	cfg.set_value("graficos", "opacidad_fondo", opacidad_fondo)
+	cfg.set_value("graficos", "tamano_cursor", tamano_cursor)
+	cfg.set_value("graficos", "estela_cursor", estela_cursor)
+	cfg.set_value("graficos", "rotar_cursor", rotar_cursor)
+	cfg.set_value("graficos", "expandir_cursor", expandir_cursor)
+	cfg.set_value("graficos", "mostrar_fps", mostrar_fps)
+	cfg.set_value("graficos", "mostrar_borde_campo", mostrar_borde_campo)
+	cfg.set_value("graficos", "mostrar_videos", mostrar_videos)
+	cfg.set_value("graficos", "pantalla_completa", pantalla_completa)
+	cfg.set_value("audio", "volumen_musica", volumen_musica)
+	cfg.set_value("audio", "volumen_efectos", volumen_efectos)
+	cfg.save(RUTA_CONFIG)
+	aplicar_modo_pantalla()
+	config_cambiada.emit()
+
+func aplicar_modo_pantalla():
+	if OS.has_feature("web") or OS.has_feature("android") or OS.has_feature("ios"):
+		return
+	var modo_actual = DisplayServer.window_get_mode()
+	if pantalla_completa and modo_actual != DisplayServer.WINDOW_MODE_FULLSCREEN:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+	elif not pantalla_completa and modo_actual == DisplayServer.WINDOW_MODE_FULLSCREEN:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+
+func escanear_skins() -> Array[String]:
+	var lista: Array[String] = ["Default"]
+	var dir = DirAccess.open(DIR_SKINS)
+	if dir != null:
+		var encontradas: Array[String] = []
+		dir.list_dir_begin()
+		var nombre = dir.get_next()
+		while nombre != "":
+			if dir.current_is_dir() and not nombre.begins_with("."):
+				encontradas.append(nombre)
+			nombre = dir.get_next()
+		encontradas.sort_custom(func(a, b): return a.naturalnocasecmp_to(b) < 0)
+		lista.append_array(encontradas)
+	return lista
+
+func importar_osk(ruta_osk: String) -> String:
+	var ruta_global = ProjectSettings.globalize_path(ruta_osk)
+	var zip = ZIPReader.new()
+	if zip.open(ruta_global) != OK:
+		return ""
+		
+	var nombre_base = ruta_global.get_file().get_basename().validate_filename()
+	if nombre_base == "":
+		nombre_base = "Skin_osu"
+		
+	var archivos = zip.get_files()
+	if archivos.is_empty():
+		zip.close()
+		return ""
+		
+	# Detectar si todos los archivos vienen dentro de una única carpeta raíz
+	var prefijo_comun = ""
+	var archivos_validos: Array[String] = []
+	for f_raw in archivos:
+		var f_norm = f_raw.replace("\\", "/")
+		if f_norm.ends_with("/") or f_norm.begins_with("__MACOSX/") or "/__MACOSX/" in f_norm:
+			continue
+		archivos_validos.append(f_norm)
+		
+	if archivos_validos.is_empty():
+		zip.close()
+		return ""
+		
+	var primer_sep = archivos_validos[0].find("/")
+	if primer_sep > 0:
+		var candidato = archivos_validos[0].substr(0, primer_sep + 1)
+		var todos_iguales = true
+		for f_norm in archivos_validos:
+			if not f_norm.begins_with(candidato):
+				todos_iguales = false
+				break
+		if todos_iguales:
+			prefijo_comun = candidato
+			
+	var dir_destino = "%s/%s" % [DIR_SKINS, nombre_base]
+	DirAccess.make_dir_recursive_absolute(dir_destino)
+	
+	for f in archivos:
+		var f_norm = f.replace("\\", "/")
+		if f_norm.ends_with("/") or f_norm.begins_with("__MACOSX/") or "/__MACOSX/" in f_norm:
+			continue
+		var rel = f_norm.substr(prefijo_comun.length()) if prefijo_comun != "" else f_norm
+		if rel == "" or ".." in rel:
+			continue
+		var destino_archivo = dir_destino + "/" + rel
+		DirAccess.make_dir_recursive_absolute(destino_archivo.get_base_dir())
+		var bytes = zip.read_file(f)
+		var out = FileAccess.open(destino_archivo, FileAccess.WRITE)
+		if out != null:
+			out.store_buffer(bytes)
+			out.close()
+			
+	zip.close()
+	return nombre_base
+
+func _reiniciar_valores_default():
+	es_skin_personalizada = false
+	skin_cursor_rotar = true
+	skin_cursor_expandir = true
+	skin_cursor_centrado = true
+	hitcircle_prefix = "default"
+	hitcircle_overlap = -2
+	colores_combo = [
+		Color(0.20, 0.65, 1.00),
+		Color(1.00, 0.35, 0.55),
+		Color(0.30, 0.85, 0.45),
+		Color(0.95, 0.65, 0.15)
+	]
+	color_borde_slider = Color(1.0, 1.0, 1.0, 0.85)
+	tiene_track_override = false
+	color_track_slider = Color(0.15, 0.15, 0.2, 0.95)
+	texturas.clear()
+	digitos_combo.clear()
+	digitos_combo.resize(10)
+	hitsound_normal = null
+
+func cargar_skin(nombre_skin: String):
+	_reiniciar_valores_default()
+	skin_activa = nombre_skin
+	
+	if nombre_skin == "Default" or nombre_skin == "":
+		skin_cambiada.emit()
+		return
+		
+	var dir_skin = "%s/%s" % [DIR_SKINS, nombre_skin]
+	if not DirAccess.dir_exists_absolute(dir_skin):
+		skin_activa = "Default"
+		skin_cambiada.emit()
+		return
+		
+	var mapa_archivos = _indexar_archivos_skin(dir_skin)
+	es_skin_personalizada = true
+	
+	if mapa_archivos.has("skin.ini"):
+		_parsear_skin_ini(mapa_archivos["skin.ini"])
+		
+	var claves_tex = [
+		"cursor", "cursortrail", "cursormiddle",
+		"hitcircle", "hitcircleoverlay", "approachcircle",
+		"sliderfollowcircle", "reversearrow",
+		"spinner-circle", "spinner-approachcircle", "spinner-background",
+		"hit300", "hit100", "hit50", "hit0"
+	]
+	for clave in claves_tex:
+		texturas[clave] = _cargar_textura_skin(mapa_archivos, clave)
+		
+	var sliderb = _cargar_textura_skin(mapa_archivos, "sliderb0")
+	if sliderb == null:
+		sliderb = _cargar_textura_skin(mapa_archivos, "sliderb")
+	texturas["sliderb"] = sliderb
+	
+	for d in range(10):
+		var pref_norm = hitcircle_prefix.replace("\\", "/").to_lower()
+		var tex_d = _cargar_textura_skin(mapa_archivos, "%s-%d" % [pref_norm, d])
+		if tex_d == null and "/" in pref_norm:
+			tex_d = _cargar_textura_skin(mapa_archivos, "%s-%d" % [pref_norm.get_file(), d])
+		if tex_d == null and pref_norm != "default":
+			tex_d = _cargar_textura_skin(mapa_archivos, "default-%d" % d)
+		digitos_combo[d] = tex_d
+		
+	hitsound_normal = _cargar_audio_skin(mapa_archivos, "normal-hitnormal")
+	skin_cambiada.emit()
+
+func _indexar_archivos_skin(dir_skin: String) -> Dictionary:
+	var mapa: Dictionary = {}
+	_escanear_dir_skin(dir_skin, "", mapa)
+	return mapa
+
+func _escanear_dir_skin(dir_actual: String, rel_actual: String, mapa: Dictionary):
+	var dir = DirAccess.open(dir_actual)
+	if dir == null:
+		return
+	dir.list_dir_begin()
+	var nombre = dir.get_next()
+	while nombre != "":
+		if not nombre.begins_with(".") and nombre != "__MACOSX":
+			var ruta_completa = dir_actual + "/" + nombre
+			var rel = nombre if rel_actual == "" else (rel_actual + "/" + nombre)
+			if dir.current_is_dir():
+				_escanear_dir_skin(ruta_completa, rel, mapa)
+			else:
+				var clave_rel = rel.to_lower()
+				mapa[clave_rel] = ruta_completa
+				var clave_base = nombre.to_lower()
+				if not mapa.has(clave_base):
+					mapa[clave_base] = ruta_completa
+		nombre = dir.get_next()
+
+func _parsear_skin_ini(ruta_ini: String):
+	var texto = FileAccess.get_file_as_string(ruta_ini)
+	if texto == "":
+		return
+	texto = texto.trim_prefix("\ufeff")
+	var seccion = ""
+	var nuevos_combos: Array[Color] = []
+	
+	for linea_cruda in texto.split("\n"):
+		var idx_com = linea_cruda.find("//")
+		var sin_com = linea_cruda.substr(0, idx_com) if idx_com != -1 else linea_cruda
+		var linea = sin_com.strip_edges()
+		if linea == "":
+			continue
+		if linea.begins_with("[") and linea.ends_with("]"):
+			seccion = linea.to_lower()
+			continue
+		var pos_dos_puntos = linea.find(":")
+		if pos_dos_puntos == -1:
+			continue
+		var clave = linea.substr(0, pos_dos_puntos).strip_edges().to_lower()
+		var valor = linea.substr(pos_dos_puntos + 1).strip_edges()
+		
+		if seccion == "[general]":
+			if clave == "cursorrotate":
+				skin_cursor_rotar = int(valor) != 0
+			elif clave == "cursorexpand":
+				skin_cursor_expandir = int(valor) != 0
+			elif clave == "cursorcentre":
+				skin_cursor_centrado = int(valor) != 0
+		elif seccion == "[colours]":
+			if clave.begins_with("combo") and clave.substr(5).is_valid_int():
+				var col = _parsear_color_rgb(valor)
+				if col != Color.TRANSPARENT:
+					nuevos_combos.append(col)
+			elif clave == "sliderborder":
+				var col_b = _parsear_color_rgb(valor)
+				if col_b != Color.TRANSPARENT:
+					color_borde_slider = col_b
+			elif clave == "slidertrackoverride":
+				var col_t = _parsear_color_rgb(valor)
+				if col_t != Color.TRANSPARENT:
+					tiene_track_override = true
+					color_track_slider = col_t
+		elif seccion == "[fonts]":
+			if clave == "hitcircleprefix" and valor != "":
+				hitcircle_prefix = valor
+			elif clave == "hitcircleoverlap":
+				hitcircle_overlap = int(valor)
+				
+	if not nuevos_combos.is_empty():
+		colores_combo = nuevos_combos
+
+func _parsear_color_rgb(valor: String) -> Color:
+	var p = valor.split(",")
+	if p.size() < 3:
+		return Color.TRANSPARENT
+	var r = clamp(float(p[0].strip_edges()) / 255.0, 0.0, 1.0)
+	var g = clamp(float(p[1].strip_edges()) / 255.0, 0.0, 1.0)
+	var b = clamp(float(p[2].strip_edges()) / 255.0, 0.0, 1.0)
+	var a = 1.0
+	if p.size() >= 4:
+		a = clamp(float(p[3].strip_edges()) / 255.0, 0.0, 1.0)
+	return Color(r, g, b, a)
+
+func _cargar_textura_skin(mapa: Dictionary, nombre_base: String):
+	var clave_hd = (nombre_base + "@2x.png").to_lower()
+	var clave_sd = (nombre_base + ".png").to_lower()
+	var ruta = ""
+	var es_hd = false
+	if mapa.has(clave_hd):
+		ruta = mapa[clave_hd]
+		es_hd = true
+	elif mapa.has(clave_sd):
+		ruta = mapa[clave_sd]
+	else:
+		return null
+		
+	var img = Image.new()
+	var err = img.load(ruta)
+	if err != OK:
+		var bytes = FileAccess.get_file_as_bytes(ruta)
+		if bytes.is_empty():
+			return null
+		err = img.load_png_from_buffer(bytes)
+		if err != OK:
+			err = img.load_jpg_from_buffer(bytes)
+		if err != OK:
+			err = img.load_webp_from_buffer(bytes)
+		if err != OK:
+			return null
+	return {"tex": ImageTexture.create_from_image(img), "hd": es_hd}
+
+func _cargar_audio_skin(mapa: Dictionary, nombre_base: String) -> AudioStream:
+	for ext in [".wav", ".ogg", ".mp3"]:
+		var clave = (nombre_base + ext).to_lower()
+		if mapa.has(clave):
+			var bytes = FileAccess.get_file_as_bytes(mapa[clave])
+			if bytes.is_empty():
+				continue
+			if ext == ".wav":
+				return AudioStreamWAV.load_from_buffer(bytes)
+			elif ext == ".ogg":
+				return AudioStreamOggVorbis.load_from_buffer(bytes)
+			elif ext == ".mp3":
+				var mp3 = AudioStreamMP3.new()
+				mp3.data = bytes
+				return mp3
+	return null
+
+func obtener_textura(clave: String):
+	return texturas.get(clave, null)
+
+func obtener_digito(d: int):
+	if d < 0 or d > 9 or d >= digitos_combo.size():
+		return null
+	return digitos_combo[d]

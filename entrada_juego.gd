@@ -1,0 +1,180 @@
+class_name EntradaJuego
+extends Node
+
+## Capa de entrada unificada: mouse, teclado y touch.
+## Permite que varios jugadores compartan el mismo dispositivo (multijugador local)
+## asignando a cada uno un conjunto de teclas y/o una zona de la pantalla.
+
+signal toque_iniciado(id: int, pos: Vector2)
+signal toque_movido(id: int, pos: Vector2)
+signal toque_terminado(id: int)
+
+## Id reservado para el puntero del mouse (los dedos usan su index de touch).
+const PUNTERO_MOUSE: int = -1
+
+const TECLAS_J1: Array[int] = [KEY_Z, KEY_X]
+const TECLAS_J2: Array[int] = [KEY_N, KEY_M]
+
+static var instancia: EntradaJuego = null
+
+## Jugadores activos. Cada entrada: {"id": int, "teclas": Array[int], "zona": Rect2}
+## zona == Rect2() significa "sin restricción de zona".
+var jugadores: Array = []
+
+## Punteros activos: id -> {"pos": Vector2, "jugador": int, "presionado": bool}
+var punteros: Dictionary = {}
+
+var _contador_t: int = 0
+var _mouse_presionado: bool = false
+var _mouse_pos: Vector2 = Vector2.ZERO
+var _teclas_presionadas: Dictionary = {}
+
+func _enter_tree():
+	instancia = self
+
+func _exit_tree():
+	if instancia == self:
+		instancia = null
+
+func configurar_jugadores(lista: Array):
+	jugadores = lista
+	punteros.clear()
+	_teclas_presionadas.clear()
+
+func limpiar():
+	jugadores.clear()
+	punteros.clear()
+	_teclas_presionadas.clear()
+	_mouse_presionado = false
+
+func jugador_de_punto(pos: Vector2) -> int:
+	if jugadores.is_empty():
+		return 0
+	for j in jugadores:
+		var zona: Rect2 = j["zona"]
+		if zona.size == Vector2.ZERO or zona.has_point(pos):
+			return int(j["id"])
+	return -1
+
+func teclas_de_jugador(id_jugador: int) -> Array:
+	for j in jugadores:
+		if int(j["id"]) == id_jugador:
+			return j["teclas"]
+	return []
+
+func _input(event):
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			var jid = jugador_de_punto(event.position)
+			if jid < 0:
+				return
+			_contador_t += 1
+			punteros[event.index] = {"pos": event.position, "jugador": jid, "presionado": true, "t": _contador_t}
+			toque_iniciado.emit(event.index, event.position)
+		else:
+			if punteros.has(event.index):
+				punteros.erase(event.index)
+			toque_terminado.emit(event.index)
+	elif event is InputEventScreenDrag:
+		if punteros.has(event.index):
+			_contador_t += 1
+			punteros[event.index]["pos"] = event.position
+			punteros[event.index]["t"] = _contador_t
+			toque_movido.emit(event.index, event.position)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		_mouse_presionado = event.pressed
+		_mouse_pos = event.position
+		if event.pressed:
+			var jid = jugador_de_punto(event.position)
+			if jid < 0:
+				return
+			_contador_t += 1
+			punteros[PUNTERO_MOUSE] = {"pos": event.position, "jugador": jid, "presionado": true, "t": _contador_t}
+			toque_iniciado.emit(PUNTERO_MOUSE, event.position)
+		else:
+			punteros.erase(PUNTERO_MOUSE)
+			toque_terminado.emit(PUNTERO_MOUSE)
+	elif event is InputEventMouseMotion:
+		_mouse_pos = event.position
+		if punteros.has(PUNTERO_MOUSE):
+			_contador_t += 1
+			punteros[PUNTERO_MOUSE]["pos"] = event.position
+			punteros[PUNTERO_MOUSE]["t"] = _contador_t
+			toque_movido.emit(PUNTERO_MOUSE, event.position)
+	elif event is InputEventKey:
+		if event.echo:
+			return
+		if event.pressed:
+			_teclas_presionadas[event.keycode] = true
+		else:
+			_teclas_presionadas.erase(event.keycode)
+
+## Devuelve true si el jugador está presionando en algún lado.
+func presionando(id_jugador: int) -> bool:
+	for p in punteros.values():
+		if int(p["jugador"]) == id_jugador and bool(p["presionado"]):
+			return true
+	for k in teclas_de_jugador(id_jugador):
+		if _teclas_presionadas.has(k):
+			return true
+	return false
+
+## Posición del puntero del jugador. Si no hay puntero activo, devuelve el mouse.
+func posicion(id_jugador: int) -> Vector2:
+	for p in punteros.values():
+		if int(p["jugador"]) == id_jugador:
+			return p["pos"]
+	if id_jugador == 0:
+		return _mouse_pos
+	return Vector2(-99999.0, -99999.0)
+
+## Posición de un puntero concreto (por índice de dedo / -1 para mouse).
+func posicion_puntero(indice: int) -> Vector2:
+	if punteros.has(indice):
+		return punteros[indice]["pos"]
+	return Vector2(-99999.0, -99999.0)
+
+func jugador_de_puntero(indice: int) -> int:
+	if punteros.has(indice):
+		return int(punteros[indice]["jugador"])
+	return -1
+
+func puntero_activo(indice: int) -> bool:
+	return punteros.has(indice)
+
+## True si el evento corresponde a una tecla de algún jugador.
+func es_tecla_de_juego(keycode: int) -> bool:
+	for j in jugadores:
+		if keycode in j["teclas"]:
+			return true
+	return false
+
+func jugador_de_tecla(keycode: int) -> int:
+	for j in jugadores:
+		if keycode in j["teclas"]:
+			return int(j["id"])
+	return -1
+
+## --- Utilidades para el cursor ---
+
+## Posición del puntero más reciente (dedo o mouse). Útil para dibujar el cursor.
+func posicion_ultimo_puntero() -> Vector2:
+	var mejor := Vector2(-99999.0, -99999.0)
+	var mejor_t := -1
+	for k in punteros.keys():
+		var p = punteros[k]
+		var t = int(p.get("t", 0))
+		if t >= mejor_t:
+			mejor_t = t
+			mejor = p["pos"]
+	if mejor_t < 0:
+		return _mouse_pos
+	return mejor
+
+## True si hay al menos un dedo/mouse presionado.
+func hay_presion() -> bool:
+	return not punteros.is_empty() or _mouse_presionado
+
+## Cantidad de punteros activos.
+func cantidad_punteros() -> int:
+	return punteros.size()
