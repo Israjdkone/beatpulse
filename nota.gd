@@ -19,6 +19,7 @@ var es_slider: bool = false
 var puntos_slider: PackedVector2Array = PackedVector2Array()
 var duracion_slider: float = 0.0
 var repeticiones: int = 1
+var tiempos_ticks_slider: PackedFloat32Array = PackedFloat32Array()
 
 var es_spinner: bool = false
 var duracion_spinner: float = 1.0
@@ -40,6 +41,7 @@ var ticks_esperados: int = 0
 var total_ticks_slider: int = 1
 ## Ticks del cuerpo que el jugador llego a tocar (para el juicio de la cola).
 var ticks_tocados: int = 0
+var cola_tocada: bool = false
 var finalizado: bool = false
 
 ## Ventanas de juicio de osu!stable (osu!standard, OD 5).
@@ -144,6 +146,7 @@ func _ready():
 	asegurar_texturas_suaves()
 	_cachear_texturas_skin()
 	if es_slider and puntos_slider.size() >= 2:
+		total_ticks_slider = tiempos_ticks_slider.size()
 		for i in range(1, puntos_slider.size()):
 			_largo_slider += puntos_slider[i - 1].distance_to(puntos_slider[i])
 	if es_slider and puntos_slider.size() >= 2:
@@ -265,9 +268,6 @@ func _draw():
 		# que el slider terminara antes de tiempo y la cola puntuara mal.
 		var ciclo = prog_total * float(repeticiones)
 		var tramo = mini(int(floor(ciclo)), repeticiones - 1)
-		var t_local = ciclo - float(tramo)
-		if tramo % 2 == 1:
-			t_local = 1.0 - t_local
 			
 		if tramo < repeticiones - 1:
 			var n = puntos_slider.size()
@@ -277,7 +277,7 @@ func _draw():
 				dibujar_flecha_retorno(puntos_slider[0], (puntos_slider[1] - puntos_slider[0]).normalized())
 				
 		if tiempo_actual >= tiempo_objetivo and duracion_slider > 0.0:
-			var pos_bola = obtener_posicion_en_slider(t_local)
+			var pos_bola = obtener_posicion_slider_progreso(prog_total)
 			if _tex_sliderb != null:
 				var r_b = radio * (128.0 / 118.0) * 0.92
 				draw_texture_rect(_tex_sliderb, Rect2(pos_bola - Vector2(r_b, r_b), Vector2(r_b * 2.0, r_b * 2.0)), false, Color(1, 1, 1, alpha_entrada))
@@ -358,13 +358,28 @@ func obtener_posicion_en_slider(t: float) -> Vector2:
 		acumulado += seg
 	return puntos_slider[puntos_slider.size() - 1]
 
+func obtener_posicion_slider_progreso(progreso: float) -> Vector2:
+	var repeticiones_validas = maxi(repeticiones, 1)
+	var ciclo = clampf(progreso, 0.0, 1.0) * float(repeticiones_validas)
+	var tramo = mini(int(floor(ciclo)), repeticiones_validas - 1)
+	var t_local = ciclo - float(tramo)
+	if tramo % 2 == 1:
+		t_local = 1.0 - t_local
+	return obtener_posicion_en_slider(t_local)
+
 func esta_presionando() -> bool:
 	if dedo_activo != -1:
 		return true
 	var e = EntradaMgr.instancia
 	if e == null:
 		return Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_Z) or Input.is_key_pressed(KEY_X)
-	return e.presionando(jugador)
+	return e.presionando(jugador) or (
+		jugador == 0 and (
+			Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+			or Input.is_key_pressed(KEY_Z)
+			or Input.is_key_pressed(KEY_X)
+		)
+	)
 
 func obtener_puntero_global() -> Vector2:
 	if dedo_activo != -1:
@@ -372,7 +387,12 @@ func obtener_puntero_global() -> Vector2:
 	var e = EntradaMgr.instancia
 	if e == null:
 		return get_global_mouse_position()
-	return e.posicion(jugador)
+	if jugador == 0 and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		return get_global_mouse_position()
+	return _posicion_evento_en_canvas(e.posicion(jugador))
+
+func _posicion_evento_en_canvas(posicion_evento: Vector2) -> Vector2:
+	return get_viewport().get_canvas_transform().affine_inverse() * posicion_evento
 
 func actualizar(t_musica: float):
 	var dt = max(0.0, t_musica - tiempo_actual)
@@ -431,54 +451,37 @@ func actualizar(t_musica: float):
 			var pos_bola_global = global_position + obtener_posicion_en_slider(t_local)
 			var cerca_bola = obtener_puntero_global().distance_to(pos_bola_global) <= radio * 2.2
 			
-			if esta_presionando() and cerca_bola:
+			if cabeza_acertada and esta_presionando() and cerca_bola:
 				siguiendo_slider = true
 				tiempo_seguido += dt
 			else:
 				siguiendo_slider = false
 			
-			# Ticks de combo repartidos a lo largo del recorrido (como osu!stable:
-			# un tick por beat). Cada tick se otorga UNA sola vez, en el instante
-			# en que se cruza, y solo si el jugador esta sobre la bola justo en
-			# ese momento. Si no esta, el tick se pierde para siempre.
-			# El ultimo tick se fuerza al llegar al final del recorrido: con
-			# pasos de frame es facil saltarse el instante exacto de prog=1.0.
-			var ticks_ahora = int(floor(prog_total * float(total_ticks_slider)))
-			if prog_total >= 0.999:
-				ticks_ahora = total_ticks_slider
-			while ticks_esperados < ticks_ahora:
+			var puntero_global = obtener_puntero_global()
+			var presionando = esta_presionando()
+			while ticks_esperados < tiempos_ticks_slider.size() and prog_total >= tiempos_ticks_slider[ticks_esperados]:
+				var progreso_tick = tiempos_ticks_slider[ticks_esperados]
+				var pos_tick = global_position + obtener_posicion_slider_progreso(progreso_tick)
+				if cabeza_acertada and presionando and puntero_global.distance_to(pos_tick) <= radio * 2.2:
+					ticks_otorgados += 1
+					ticks_tocados += 1
+					emit_signal("slider_tick", pos_tick)
 				ticks_esperados += 1
-				if siguiendo_slider:
-					ticks_otorgados += 1
-					ticks_tocados += 1
-					emit_signal("slider_tick", pos_bola_global)
-			
+
+			var pos_cola = global_position + obtener_posicion_slider_progreso(1.0)
+			if tiempo_actual >= fin_slider - 0.05 and presionando and puntero_global.distance_to(pos_cola) <= radio * 2.2:
+				cola_tocada = true
+		elif tiempo_actual > fin_slider and tiempo_actual <= fin_slider + MARGEN_COLA:
+			var pos_cola = global_position + obtener_posicion_slider_progreso(1.0)
+			if esta_presionando() and obtener_puntero_global().distance_to(pos_cola) <= radio * 2.2:
+				cola_tocada = true
 		elif tiempo_actual > fin_slider + MARGEN_COLA:
-			# Ultimo tick garantizado si el jugador sigue sobre la bola al
-			# terminar el recorrido (el frame final puede caer ya fuera del
-			# rango [inicio, fin] y perderiamos el tick de cierre).
-			if cabeza_acertada and ticks_esperados < total_ticks_slider:
-				var prog_fin = 1.0
-				var ciclo_fin = prog_fin * float(repeticiones)
-				var tramo_fin = mini(int(floor(ciclo_fin)), repeticiones - 1)
-				var t_fin = ciclo_fin - float(tramo_fin)
-				if tramo_fin % 2 == 1:
-					t_fin = 1.0 - t_fin
-				var pos_fin_bola = global_position + obtener_posicion_en_slider(t_fin)
-				if esta_presionando() and obtener_puntero_global().distance_to(pos_fin_bola) <= radio * 2.2:
-					ticks_esperados = total_ticks_slider
-					ticks_otorgados += 1
-					ticks_tocados += 1
-					emit_signal("slider_tick", pos_fin_bola)
-			var pos_final = global_position + puntos_slider[puntos_slider.size() - 1]
-			# La cola se puntua por la fraccion de ticks del cuerpo conseguidos.
-			# La cabeza NO cuenta como tick: si solo tocas la cabeza y sueltas,
-			# el ratio es 0 y la cola es MISS, como en osu!stable.
+			var pos_final = global_position + obtener_posicion_slider_progreso(1.0)
 			var total_ticks = maxi(total_ticks_slider, 1)
-			var ratio = clampf(float(ticks_tocados) / float(total_ticks), 0.0, 1.0)
+			var ratio = 1.0 if total_ticks_slider == 0 and cola_tocada else clampf(float(ticks_tocados) / float(total_ticks), 0.0, 1.0)
 			var valor_cola = 0
 			var texto_cola = "MISS"
-			if cabeza_acertada:
+			if cabeza_acertada and cola_tocada:
 				if ratio >= 0.9:
 					valor_cola = 300
 					texto_cola = "300"
@@ -512,9 +515,13 @@ func _input(event):
 			return
 		# El raton no tiene indice de puntero (-1) y puede no estar registrado
 		# todavia en EntradaJuego segun el orden de _input; no lo filtramos aqui.
-		if idx != -1 and e.jugador_de_puntero(idx) != jugador:
-			return
-		var pos_ev = event.position
+		if idx != -1:
+			if e.puntero_activo(idx):
+				if e.jugador_de_puntero(idx) != jugador:
+					return
+			elif e.jugador_de_punto(event.position) != jugador:
+				return
+		var pos_ev = get_global_mouse_position() if event is InputEventMouseButton else _posicion_evento_en_canvas(event.position)
 		if es_spinner and tiempo_actual >= tiempo_objetivo:
 			dedo_activo = idx
 			pos_dedo = pos_ev
@@ -524,7 +531,7 @@ func _input(event):
 	elif event is InputEventScreenDrag or event is InputEventMouseMotion:
 		var idx2 = event.index if event is InputEventScreenDrag else -1
 		if idx2 == dedo_activo:
-			pos_dedo = event.position
+			pos_dedo = _posicion_evento_en_canvas(event.position)
 
 	if cabeza_resuelta or es_spinner:
 		return
@@ -537,18 +544,18 @@ func _input(event):
 		if e.jugador_de_punto(event.position) != jugador:
 			return
 		toco = true
-		pos_toque = event.position
+		pos_toque = get_global_mouse_position()
 		indice_dedo = -1
 	elif event is InputEventScreenTouch and event.pressed:
 		if e.jugador_de_punto(event.position) != jugador:
 			return
 		toco = true
-		pos_toque = event.position
+		pos_toque = _posicion_evento_en_canvas(event.position)
 		indice_dedo = event.index
 	elif event is InputEventKey and event.pressed and not event.echo:
 		if e.jugador_de_tecla(event.keycode) == jugador:
 			toco = true
-			pos_toque = e.posicion(jugador)
+			pos_toque = _posicion_evento_en_canvas(e.posicion(jugador))
 			
 	if toco and pos_toque.distance_to(global_position) <= radio * 1.2:
 		# Juicio asimetrico como osu!stable: pulsar ANTES de la ventana de 50

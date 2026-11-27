@@ -118,6 +118,8 @@ var panel_hud_mj: PanelContainer
 var lista_hud_mj: VBoxContainer
 var lbl_hud_mj_titulo: Label
 var lbl_mj_perfil: Label
+var lbl_mj_mapa: Label
+var btn_mj_volver_selector: Button
 var panel_perfiles: Control
 var lista_perfiles_vbox: VBoxContainer
 var lbl_perfil_menu: Label
@@ -135,6 +137,7 @@ var _mj_mapa_ya_cargado: bool = false
 var _mj_esperando_inicio: bool = false
 var _mj_mapa_pendiente: Dictionary = {}
 var _mj_ultimo_refresco_hud: float = 0.0
+var _seleccionando_mapa_mj: bool = false
 
 var colores_combo = [
 	Color(0.20, 0.65, 1.00),
@@ -375,7 +378,7 @@ func crear_interfaz_osu():
 	var btn_menu_inicio = Button.new()
 	btn_menu_inicio.text = "← Menú"
 	btn_menu_inicio.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn_menu_inicio.pressed.connect(mostrar_menu_principal)
+	btn_menu_inicio.pressed.connect(_volver_desde_selector)
 	barra_nav.add_child(btn_menu_inicio)
 	
 	var btn_opciones_sel = Button.new()
@@ -428,6 +431,13 @@ func crear_interfaz_osu():
 	boton_jugar.disabled = true
 	boton_jugar.pressed.connect(_on_jugar_presionado)
 	vbox_izq.add_child(boton_jugar)
+
+	btn_mj_volver_selector = Button.new()
+	btn_mj_volver_selector.text = "← Volver a sala multijugador"
+	btn_mj_volver_selector.custom_minimum_size = Vector2(0, 42)
+	btn_mj_volver_selector.visible = false
+	btn_mj_volver_selector.pressed.connect(_volver_a_sala_mj)
+	vbox_izq.add_child(btn_mj_volver_selector)
 	
 	var scroll = ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -796,20 +806,23 @@ func _agregar_slider_opcion(padre: VBoxContainer, texto: String, v_min: float, v
 	
 	var lbl = Label.new()
 	lbl.text = texto
-	lbl.custom_minimum_size = Vector2(210, 0)
+	lbl.custom_minimum_size = Vector2(190, 0)
 	fila.add_child(lbl)
 	
 	var slider = HSlider.new()
 	slider.min_value = v_min
 	slider.max_value = v_max
 	slider.step = paso
-	slider.value = inicial
+	slider.value = clampf(inicial, v_min, v_max)
+	slider.custom_minimum_size = Vector2(180, 36)
 	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	slider.mouse_filter = Control.MOUSE_FILTER_STOP
+	slider.focus_mode = Control.FOCUS_ALL
 	fila.add_child(slider)
 	
 	var lbl_val = Label.new()
-	lbl_val.text = formateador.call(inicial)
+	lbl_val.text = formateador.call(slider.value)
 	lbl_val.custom_minimum_size = Vector2(56, 0)
 	lbl_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	fila.add_child(lbl_val)
@@ -849,11 +862,39 @@ func mostrar_menu_principal():
 	panel_menu_principal.visible = true
 	panel_selector.visible = false
 	panel_opciones.visible = false
+	_seleccionando_mapa_mj = false
+	if btn_mj_volver_selector != null:
+		btn_mj_volver_selector.visible = false
 
 func mostrar_selector_canciones():
 	panel_menu_principal.visible = false
 	panel_selector.visible = true
 	panel_opciones.visible = false
+
+func _volver_desde_selector():
+	if _seleccionando_mapa_mj:
+		_volver_a_sala_mj()
+	else:
+		mostrar_menu_principal()
+
+func _abrir_selector_mapa_mj():
+	_seleccionando_mapa_mj = true
+	if btn_mj_volver_selector != null:
+		btn_mj_volver_selector.visible = true
+	panel_multijugador.visible = false
+	mostrar_selector_canciones()
+	if boton_jugar != null:
+		boton_jugar.disabled = true
+
+func _volver_a_sala_mj():
+	_seleccionando_mapa_mj = false
+	if btn_mj_volver_selector != null:
+		btn_mj_volver_selector.visible = false
+	if boton_jugar != null:
+		boton_jugar.disabled = indice_mapa_sel < 0 or indice_mapa_sel >= biblioteca_mapas.size()
+	panel_selector.visible = false
+	panel_multijugador.visible = true
+	_refrescar_panel_multijugador()
 
 func mostrar_opciones():
 	_refrescar_selector_skins()
@@ -1020,6 +1061,9 @@ func construir_lista_visual():
 				box_difs.add_child(btn_dif)
 
 func _on_clic_dificultad(idx_mapa: int, idx_dif: int):
+	if _seleccionando_mapa_mj:
+		seleccionar_cancion(idx_mapa, idx_dif)
+		return
 	if indice_mapa_sel == idx_mapa and indice_dif_sel == idx_dif:
 		_on_jugar_presionado()
 	else:
@@ -1037,7 +1081,7 @@ func seleccionar_cancion(idx_mapa: int, idx_dif: int):
 	lbl_info_sel.text = "Artista: %s\nCreador: %s\nDificultad: %s\nObjetos: %d  |  CS: %.1f  |  AR: %.1f" % [
 		mapa["artista"], mapa["creador"], dif["version"], dif["notas"], dif["cs"], dif["ar"]
 	]
-	boton_jugar.disabled = false
+	boton_jugar.disabled = _seleccionando_mapa_mj
 	
 	cargar_fondo_desde_osz(mapa["ruta"], dif["archivo"])
 	
@@ -1054,6 +1098,7 @@ func seleccionar_cancion(idx_mapa: int, idx_dif: int):
 			$AudioStreamPlayer.play(tiempo_preview_seg)
 			
 	construir_lista_visual()
+	_refrescar_panel_multijugador()
 
 func cargar_solo_audio_osz(ruta_zip: String, archivo_osu_interno: String):
 	var zip = ZIPReader.new()
@@ -1822,7 +1867,7 @@ func construir_panel_multijugador():
 	panel_multijugador.add_child(centro)
 	
 	var panel = PanelContainer.new()
-	panel.custom_minimum_size = Vector2(560, 0)
+	panel.custom_minimum_size = Vector2(minf(560.0, maxf(360.0, get_viewport_rect().size.x - 32.0)), 0)
 	panel.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.07, 0.08, 0.13, 0.96), Color(0.35, 0.78, 1.0, 0.75)))
 	centro.add_child(panel)
 	
@@ -1833,9 +1878,15 @@ func construir_panel_multijugador():
 	margen.add_theme_constant_override("margin_bottom", 22)
 	panel.add_child(margen)
 	
+	var contenido = ScrollContainer.new()
+	contenido.custom_minimum_size = Vector2(0, minf(560.0, maxf(240.0, get_viewport_rect().size.y - 90.0)))
+	contenido.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	margen.add_child(contenido)
+
 	var vbox = VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vbox.add_theme_constant_override("separation", 12)
-	margen.add_child(vbox)
+	contenido.add_child(vbox)
 	
 	var titulo = Label.new()
 	titulo.text = "Multijugador"
@@ -1883,6 +1934,22 @@ func construir_panel_multijugador():
 	lbl_lan.text = "Red local (LAN)"
 	lbl_lan.modulate = Color(0.45, 0.88, 1.0)
 	vbox.add_child(lbl_lan)
+
+	var fila_mapa = HBoxContainer.new()
+	fila_mapa.add_theme_constant_override("separation", 10)
+	vbox.add_child(fila_mapa)
+
+	lbl_mj_mapa = Label.new()
+	lbl_mj_mapa.text = "Mapa: ninguno seleccionado"
+	lbl_mj_mapa.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl_mj_mapa.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	fila_mapa.add_child(lbl_mj_mapa)
+
+	var btn_mj_elegir_mapa = Button.new()
+	btn_mj_elegir_mapa.text = "Elegir mapa"
+	btn_mj_elegir_mapa.custom_minimum_size = Vector2(120, 40)
+	btn_mj_elegir_mapa.pressed.connect(_abrir_selector_mapa_mj)
+	fila_mapa.add_child(btn_mj_elegir_mapa)
 	
 	lbl_mj_ip = Label.new()
 	lbl_mj_ip.text = "Tu IP: %s" % NetMgr.ip_local()
@@ -1989,9 +2056,20 @@ func _refrescar_panel_multijugador():
 	if btn_mj_unir != null:
 		btn_mj_unir.disabled = red.activo()
 	if btn_mj_iniciar != null:
-		btn_mj_iniciar.disabled = not red.es_host
+		btn_mj_iniciar.disabled = not red.es_host or indice_mapa_sel < 0 or indice_mapa_sel >= biblioteca_mapas.size() or red.partida_en_curso
 	if btn_mj_salir != null:
 		btn_mj_salir.disabled = not red.activo()
+	if lbl_mj_mapa != null:
+		if indice_mapa_sel >= 0 and indice_mapa_sel < biblioteca_mapas.size():
+			var mapa_seleccionado: Dictionary = biblioteca_mapas[indice_mapa_sel]
+			var dif_seleccionada: Dictionary = mapa_seleccionado["dificultades"][indice_dif_sel]
+			lbl_mj_mapa.text = "Mapa: %s - %s [%s]" % [
+				str(mapa_seleccionado["artista"]),
+				str(mapa_seleccionado["titulo"]),
+				str(dif_seleccionada["version"])
+			]
+		else:
+			lbl_mj_mapa.text = "Mapa: ninguno seleccionado. Elige uno para iniciar."
 	
 	if lista_mj_jugadores != null:
 		for hijo in lista_mj_jugadores.get_children():
@@ -2065,7 +2143,10 @@ func _on_mj_unir():
 		return
 	var ip = campo_mj_ip.text.strip_edges()
 	if ip == "":
-		ip = "127.0.0.1"
+		lbl_mj_estado.text = "Escribe la IP del anfitrión para unirte."
+		lbl_mj_estado.modulate = Color(1.0, 0.5, 0.4)
+		campo_mj_ip.grab_focus()
+		return
 	red.nombre_local = perfil_manager.nombre_activo()
 	red.foto_local = perfil_manager.foto_activa_base64()
 	red.unirse(ip)
@@ -2075,6 +2156,8 @@ func _on_mj_iniciar():
 	if red == null or not red.es_host:
 		return
 	if indice_mapa_sel < 0 or indice_mapa_sel >= biblioteca_mapas.size():
+		lbl_mj_estado.text = "Elige un mapa antes de iniciar la partida."
+		lbl_mj_estado.modulate = Color(1.0, 0.5, 0.4)
 		return
 	var mapa = biblioteca_mapas[indice_mapa_sel]
 	var dif = mapa["dificultades"][indice_dif_sel]
@@ -2590,7 +2673,7 @@ func _manejar_atras():
 	elif ventana_osu != null and ventana_osu.visible:
 		ventana_osu.visible = false
 	elif panel_selector != null and panel_selector.visible:
-		mostrar_menu_principal()
+		_volver_desde_selector()
 
 func calcular_area_4_3():
 	var tam_pantalla = get_viewport_rect().size
@@ -2619,6 +2702,7 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String):
 	var cs: float = 4.0
 	var ar: float = 5.0
 	var slider_mult: float = 1.4
+	var slider_tick_rate: float = 1.0
 	var timing_points = []
 	var num_combo: int = 1
 	var idx_color: int = 0
@@ -2640,6 +2724,8 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String):
 				ar = float(linea.split(":", true, 1)[1])
 			elif linea.begins_with("SliderMultiplier:"):
 				slider_mult = float(linea.split(":", true, 1)[1])
+			elif linea.begins_with("SliderTickRate:"):
+				slider_tick_rate = clampf(float(linea.split(":", true, 1)[1]), 0.1, 10.0)
 		elif seccion == "[TimingPoints]":
 			var tp = linea.split(",")
 			if tp.size() >= 2:
@@ -2669,7 +2755,7 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String):
 				var puntos_locales = PackedVector2Array()
 				var duracion = 0.0
 				var reps = 1
-				var ticks_slider = 1
+				var tiempos_ticks = PackedFloat32Array()
 				if es_slider and partes.size() >= 8:
 					var puntos_crudos = [Vector2.ZERO]
 					var curva_datos = partes[5].split("|")
@@ -2685,17 +2771,20 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String):
 					puntos_locales = recortar_puntos_slider(curva_suave, largo_pixeles)
 					var datos_tp = obtener_datos_timing(timing_points, tiempo_seg)
 					duracion = max(0.05, (float(partes[7]) / (slider_mult * 100.0 * datos_tp[1])) * (datos_tp[0] / 1000.0) * reps)
-					# Un tick de combo por beat a lo largo del recorrido completo.
-					# Se usa floor para que el primer tick caiga en el primer beat
-					# completo: un slider de 1 beat no tiene ticks de cuerpo (solo
-					# cabeza y cola), igual que en osu!stable.
 					var beat_seg = max(0.05, (datos_tp[0] / 1000.0))
-					ticks_slider = maxi(0, int(floor(duracion / beat_seg)))
+					var intervalo_tick = beat_seg / slider_tick_rate
+					var duracion_tramo = duracion / float(reps)
+					for rep in range(reps):
+						var tick_idx = 1
+						while float(tick_idx) * intervalo_tick < duracion_tramo - 0.0001:
+							var tiempo_tick = float(rep) * duracion_tramo + float(tick_idx) * intervalo_tick
+							tiempos_ticks.append(tiempo_tick / duracion)
+							tick_idx += 1
 				notas_pendientes.append({
 					"tiempo": tiempo_seg, "pos": pos_inicio, "combo": num_combo,
 					"color": colores_combo[idx_color], "es_slider": es_slider,
 					"puntos": puntos_locales, "duracion": duracion, "repeticiones": reps,
-					"ticks": ticks_slider,
+					"ticks": tiempos_ticks.size(), "tiempos_ticks": tiempos_ticks,
 					"es_spinner": es_spinner, "dur_spinner": dur_spinner
 				})
 	zip.close()
@@ -2812,6 +2901,8 @@ func recortar_puntos_slider(puntos: PackedVector2Array, largo_max: float) -> Pac
 	if puntos.is_empty():
 		return resultado
 	resultado.append(puntos[0])
+	if largo_max <= 0.0:
+		return resultado
 	var acumulado = 0.0
 	for i in range(1, puntos.size()):
 		var seg = puntos[i - 1].distance_to(puntos[i])
@@ -2819,9 +2910,17 @@ func recortar_puntos_slider(puntos: PackedVector2Array, largo_max: float) -> Pac
 			var resto = largo_max - acumulado
 			var f = resto / max(seg, 0.001)
 			resultado.append(puntos[i - 1].lerp(puntos[i], f))
-			break
+			return resultado
 		resultado.append(puntos[i])
 		acumulado += seg
+	var faltante = largo_max - acumulado
+	if faltante > 0.001:
+		var tangente = Vector2.RIGHT
+		if resultado.size() >= 2:
+			var ultimo_segmento = resultado[resultado.size() - 1] - resultado[resultado.size() - 2]
+			if ultimo_segmento.length_squared() > 0.0001:
+				tangente = ultimo_segmento.normalized()
+		resultado.append(resultado[resultado.size() - 1] + tangente * faltante)
 	return resultado
 
 func sincronizar_video(tiempo: float):
@@ -3036,6 +3135,7 @@ func _process(delta):
 		nueva_nota.duracion_slider = datos["duracion"]
 		nueva_nota.repeticiones = datos["repeticiones"]
 		nueva_nota.total_ticks_slider = int(datos.get("ticks", 1))
+		nueva_nota.tiempos_ticks_slider = datos.get("tiempos_ticks", PackedFloat32Array())
 		nueva_nota.es_spinner = datos["es_spinner"]
 		nueva_nota.duracion_spinner = datos["dur_spinner"]
 		nueva_nota.nota_resuelta.connect(_on_nota_resuelta)
