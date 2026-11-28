@@ -3,10 +3,10 @@ extends Node2D
 const EntradaMgr = preload("res://entrada_juego.gd")
 
 signal nota_resuelta(puntos: int, texto: String, pos: Vector2, combo_antes: int, es_slider: bool)
-signal slider_tick(pos: Vector2, nota: Node2D, es_cabeza: bool)
+signal slider_tick(pos: Vector2, nota: Node2D, es_cabeza: bool, es_bono: bool)
 signal spinner_bonus(puntos: int)
 signal slider_bonus(puntos: int)
-signal slider_combo_break
+signal slider_combo_break(es_cabeza: bool, es_cola: bool)
 signal spinner_iniciado(nota: Node2D)
 signal spinner_limpiado
 
@@ -21,9 +21,14 @@ var tiempo_aparicion: float = 1.0
 var radio: float = 36.0
 var numero_combo: int = 1
 var color_combo: Color = Color(0.2, 0.6, 1.0)
+var combo_set_id: int = -1
+var combo_set_object_index: int = 0
+var combo_set_size: int = 1
+var es_ultimo_objeto_combo: bool = false
 
 var es_slider: bool = false
 var puntos_slider: PackedVector2Array = PackedVector2Array()
+var puntos_slider_visual: PackedVector2Array = PackedVector2Array()
 var duracion_slider: float = 0.0
 var repeticiones: int = 1
 var tiempos_ticks_slider: PackedFloat32Array = PackedFloat32Array()
@@ -35,8 +40,9 @@ var combo_antes_slider: int = -1
 var es_spinner: bool = false
 var duracion_spinner: float = 1.0
 var overall_difficulty: float = 5.0
-var rotaciones_spinner_requeridas: float = 5.5
+var rotaciones_spinner_requeridas: float = 5.0
 var progreso_spinner: float = 0.0
+var puntuacion_bonus_extra_spinner: int = 0
 var combo_antes_spinner: int = -1
 var spinner_activado: bool = false
 var spinner_completado: bool = false
@@ -75,8 +81,13 @@ func ventana_50() -> float:
 	return maxf(0.0, (200.0 - 10.0 * overall_difficulty) / 1000.0)
 
 static func calcular_rotaciones_spinner(duracion: float, od: float) -> float:
-	var spins_por_segundo = 1.5 + 0.2 * od if od < 5.0 else 1.25 + 0.25 * od
-	return maxf(0.0, duracion * spins_por_segundo + 0.5)
+	var dificultad = clampf(od, 0.0, 10.0)
+	var rpm_requeridas = (
+		lerpf(90.0, 150.0, dificultad / 5.0)
+		if dificultad <= 5.0
+		else lerpf(150.0, 225.0, (dificultad - 5.0) / 5.0)
+	)
+	return floorf(maxf(0.0, duracion) * rpm_requeridas / 60.0 + 0.0001)
 
 var dedo_activo: int = -1
 var pos_dedo: Vector2 = Vector2.ZERO
@@ -137,6 +148,7 @@ var _digitos_ok: bool = false
 var _overlap_digitos: float = 0.0
 var _skin_personalizada: bool = false
 var _largo_slider: float = 0.0
+var _distancias_acumuladas_slider: PackedFloat64Array = PackedFloat64Array()
 
 func _tex_de(datos) -> Texture2D:
 	if datos == null:
@@ -171,8 +183,7 @@ func _ready():
 	_cachear_texturas_skin()
 	if es_slider and puntos_slider.size() >= 2:
 		total_ticks_slider = tiempos_ticks_slider.size()
-		for i in range(1, puntos_slider.size()):
-			_largo_slider += puntos_slider[i - 1].distance_to(puntos_slider[i])
+		_precalcular_distancias_slider()
 	if es_slider and puntos_slider.size() >= 2:
 		var sm = SkinManager.instancia
 		col_slider_borde = Color(1.0, 1.0, 1.0, 1.0)
@@ -195,13 +206,21 @@ func _ready():
 		cuerpo_slider.add_child(_crear_trazo_slider(radio * 1.72, col_slider_relleno.darkened(0.22)))
 		cuerpo_slider.add_child(_crear_trazo_slider(radio * 1.12, col_slider_relleno.lightened(0.10)))
 
+func _precalcular_distancias_slider():
+	_distancias_acumuladas_slider.clear()
+	_distancias_acumuladas_slider.append(0.0)
+	_largo_slider = 0.0
+	for i in range(1, puntos_slider.size()):
+		_largo_slider += puntos_slider[i - 1].distance_to(puntos_slider[i])
+		_distancias_acumuladas_slider.append(_largo_slider)
+
 func _crear_trazo_slider(ancho: float, color: Color) -> Line2D:
 	var linea = Line2D.new()
-	linea.points = puntos_slider
+	linea.points = puntos_slider_visual if puntos_slider_visual.size() >= 2 else puntos_slider
 	linea.width = ancho
 	linea.default_color = color
 	linea.antialiased = true
-	linea.joint_mode = Line2D.LINE_JOINT_ROUND
+	linea.joint_mode = Line2D.LINE_JOINT_SHARP
 	linea.begin_cap_mode = Line2D.LINE_CAP_ROUND
 	linea.end_cap_mode = Line2D.LINE_CAP_ROUND
 	return linea
@@ -277,6 +296,18 @@ func _draw():
 		var texto_rpm = "%d RPM" % int(round(velocidad_spinner_rpm))
 		var ancho_rpm = fuente_spinner.get_string_size(texto_rpm, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
 		draw_string(fuente_spinner, Vector2(-ancho_rpm * 0.5, radio_max + 45), texto_rpm, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.78, 0.88, 1.0))
+		var texto_bonus = _texto_indicador_bono_spinner()
+		if not texto_bonus.is_empty():
+			var ancho_bonus = fuente_spinner.get_string_size(texto_bonus, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x
+			draw_string(
+				fuente_spinner,
+				Vector2(-ancho_bonus * 0.5, radio_max + 72),
+				texto_bonus,
+				HORIZONTAL_ALIGNMENT_LEFT,
+				-1,
+				20,
+				Color(1.0, 0.82, 0.28)
+			)
 		return
 
 	if es_slider and puntos_slider.size() >= 2:
@@ -369,15 +400,22 @@ func dibujar_flecha_retorno(centro: Vector2, dir: Vector2):
 func obtener_posicion_en_slider(t: float) -> Vector2:
 	if puntos_slider.size() < 2:
 		return Vector2.ZERO
+	if _distancias_acumuladas_slider.size() != puntos_slider.size():
+		_precalcular_distancias_slider()
 	var objetivo = _largo_slider * clamp(t, 0.0, 1.0)
-	var acumulado = 0.0
-	for i in range(1, puntos_slider.size()):
-		var seg = puntos_slider[i - 1].distance_to(puntos_slider[i])
-		if acumulado + seg >= objetivo:
-			var f = (objetivo - acumulado) / max(seg, 0.001)
-			return puntos_slider[i - 1].lerp(puntos_slider[i], f)
-		acumulado += seg
-	return puntos_slider[puntos_slider.size() - 1]
+	var inferior = 1
+	var superior = puntos_slider.size() - 1
+	while inferior < superior:
+		var medio = (inferior + superior) / 2
+		if _distancias_acumuladas_slider[medio] < objetivo:
+			inferior = medio + 1
+		else:
+			superior = medio
+	var distancia_segmento = _distancias_acumuladas_slider[inferior] - _distancias_acumuladas_slider[inferior - 1]
+	var progreso_segmento = (
+		objetivo - _distancias_acumuladas_slider[inferior - 1]
+	) / maxf(distancia_segmento, 0.001)
+	return puntos_slider[inferior - 1].lerp(puntos_slider[inferior], progreso_segmento)
 
 func obtener_posicion_slider_progreso(progreso: float) -> Vector2:
 	var repeticiones_validas = maxi(repeticiones, 1)
@@ -407,9 +445,13 @@ func esta_presionando() -> bool:
 	)
 
 func obtener_puntero_global() -> Vector2:
+	var e = EntradaMgr.instancia
+	if e != null and e.usar_dedo_primario_como_cursor:
+		var posicion_cursor = e.posicion_dedo_cursor()
+		if posicion_cursor.x > -90000.0:
+			return _posicion_evento_en_canvas(posicion_cursor)
 	if dedo_activo != -1:
 		return pos_dedo
-	var e = EntradaMgr.instancia
 	if e == null:
 		return get_global_mouse_position()
 	return _posicion_evento_en_canvas(e.posicion(jugador))
@@ -458,7 +500,7 @@ func actualizar(t_musica: float):
 		if not es_slider:
 			emit_signal("nota_resuelta", 0, "MISS", global_position, -1, false)
 		else:
-			slider_combo_break.emit()
+			slider_combo_break.emit(true, false)
 		animar_cabeza_fallo()
 		return
 
@@ -491,10 +533,10 @@ func actualizar(t_musica: float):
 				if cabeza_acertada and presionando and puntero_global.distance_to(pos_tick) <= radio * 2.2:
 					ticks_otorgados += 1
 					ticks_tocados += 1
-					slider_tick.emit(pos_tick, self, false)
+					slider_tick.emit(pos_tick, self, false, false)
 					slider_bonus.emit(10)
 				else:
-					slider_combo_break.emit()
+					slider_combo_break.emit(false, false)
 				ticks_esperados += 1
 
 			while repeticiones_esperadas < maxi(repeticiones - 1, 0):
@@ -504,10 +546,10 @@ func actualizar(t_musica: float):
 				var pos_repeticion = global_position + obtener_posicion_slider_progreso(progreso_repeticion)
 				if cabeza_acertada and presionando and puntero_global.distance_to(pos_repeticion) <= radio * 2.2:
 					repeticiones_tocadas += 1
-					slider_tick.emit(pos_repeticion, self, false)
+					slider_tick.emit(pos_repeticion, self, false, true)
 					slider_bonus.emit(30)
 				else:
-					slider_combo_break.emit()
+					slider_combo_break.emit(false, false)
 				repeticiones_esperadas += 1
 
 			var pos_cola = global_position + obtener_posicion_slider_progreso(1.0)
@@ -517,6 +559,10 @@ func actualizar(t_musica: float):
 			var pos_cola = global_position + obtener_posicion_slider_progreso(1.0)
 			if esta_presionando() and obtener_puntero_global().distance_to(pos_cola) <= radio * 2.2:
 				cola_tocada = true
+			if cola_tocada and not cola_bonificada:
+				cola_bonificada = true
+				slider_tick.emit(pos_cola, self, false, true)
+				slider_bonus.emit(30)
 		elif tiempo_actual > fin_slider + MARGEN_COLA:
 			var pos_final = global_position + obtener_posicion_slider_progreso(1.0)
 			var total_partes = 2 + total_ticks_slider + maxi(repeticiones - 1, 0)
@@ -535,16 +581,19 @@ func actualizar(t_musica: float):
 				texto_cola = "50"
 			if cola_tocada and not cola_bonificada:
 				cola_bonificada = true
-				slider_tick.emit(pos_final, self, false)
+				slider_tick.emit(pos_final, self, false, true)
 				slider_bonus.emit(30)
 			elif not cola_tocada:
-				slider_combo_break.emit()
+				slider_combo_break.emit(false, true)
 			emit_signal("nota_resuelta", valor_cola, texto_cola, pos_final, combo_antes_slider, true)
 			desvanecer_y_borrar()
 
 func _input(event):
 	var e = EntradaMgr.instancia
-	if e == null or e.bloqueada:
+	if e == null:
+		return
+	e.registrar_evento_visual(event)
+	if e.bloqueada:
 		return
 	
 	if event is InputEventScreenTouch or event is InputEventMouseButton:
@@ -590,6 +639,8 @@ func _input(event):
 		pos_toque = _posicion_evento_en_canvas(event.position)
 		indice_dedo = -1
 	elif event is InputEventScreenTouch and event.pressed:
+		if e.es_dedo_cursor(event.index):
+			return
 		if e.jugador_de_punto(event.position) != jugador:
 			return
 		toco = true
@@ -620,7 +671,7 @@ func _input(event):
 		if es_slider:
 			siguiendo_slider = true
 			combo_antes_slider = -1
-			slider_tick.emit(global_position, self, true)
+			slider_tick.emit(global_position, self, true, false)
 		else:
 			if diferencia < ventana_300():
 				emit_signal("nota_resuelta", 300, "300", global_position, -1, false)
@@ -642,11 +693,16 @@ func _registrar_angulo_spinner(angulo: float, delta_tiempo: float) -> void:
 		var giros_completos = int(floor(progreso_spinner + 0.000001))
 		while giros_spinner_bonificados < giros_completos:
 			giros_spinner_bonificados += 1
-			var requerido = rotaciones_spinner_requeridas
-			var bono = 1100 if requerido <= 0.0 or progreso_spinner >= requerido else 100
+			var giros_para_bono = int(ceil(rotaciones_spinner_requeridas)) + 2
+			var bono = 1000 if giros_spinner_bonificados >= giros_para_bono else 100
+			if bono >= 1000:
+				puntuacion_bonus_extra_spinner += bono
 			spinner_bonus.emit(bono)
 		if not spinner_completado and (rotaciones_spinner_requeridas <= 0.0 or progreso_spinner >= rotaciones_spinner_requeridas):
 			spinner_completado = true
 			spinner_limpiado.emit()
 	angulo_anterior = angulo
 	tiene_angulo_previo = true
+
+func _texto_indicador_bono_spinner() -> String:
+	return "+%d" % puntuacion_bonus_extra_spinner if puntuacion_bonus_extra_spinner > 0 else ""

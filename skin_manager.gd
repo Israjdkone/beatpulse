@@ -7,7 +7,20 @@ signal config_cambiada
 static var instancia: SkinManager = null
 
 const RUTA_CONFIG = "user://config.cfg"
+const MODOS_FPS_VALIDOS = ["vsync", "unlimited", "30", "60", "90", "120", "144", "165", "240", "360"]
 const DIR_SKINS = "user://skins"
+const RESOLUCIONES_PREDEFINIDAS = [
+	Vector2i(800, 600),
+	Vector2i(960, 540),
+	Vector2i(1024, 768),
+	Vector2i(1280, 720),
+	Vector2i(1280, 800),
+	Vector2i(1366, 768),
+	Vector2i(1600, 900),
+	Vector2i(1920, 1080),
+	Vector2i(2560, 1440),
+	Vector2i(3840, 2160)
+]
 
 # --- Configuración gráfica y de usuario ---
 var skin_activa: String = "Default"
@@ -17,10 +30,12 @@ var estela_cursor: bool = true
 var rotar_cursor: bool = true
 var expandir_cursor: bool = true
 var mostrar_fps: bool = true
+var modo_fps: String = "vsync"
 var mostrar_borde_campo: bool = true
 var mostrar_videos: bool = true
 var permitir_skip_intro: bool = true
 var pantalla_completa: bool = false
+var resolucion_ventana: Vector2i = Vector2i(1280, 720)
 var volumen_musica: float = 0.85
 var volumen_efectos: float = 0.85
 var offset_global_ms: float = 0.0
@@ -45,6 +60,9 @@ var colores_combo: Array[Color] = [
 var color_borde_slider: Color = Color(1.0, 1.0, 1.0, 0.85)
 var tiene_track_override: bool = false
 var color_track_slider: Color = Color(0.15, 0.15, 0.2, 0.95)
+var color_menu_glow: Color = Color(0.28, 0.65, 0.9)
+var color_song_select_active_text: Color = Color(0.92, 0.96, 1.0)
+var color_song_select_inactive_text: Color = Color(0.72, 0.79, 0.9)
 
 # Cada entrada en texturas es {"tex": ImageTexture, "hd": bool} o null
 var texturas: Dictionary = {}
@@ -70,10 +88,23 @@ func cargar_config():
 		rotar_cursor = bool(cfg.get_value("graficos", "rotar_cursor", true))
 		expandir_cursor = bool(cfg.get_value("graficos", "expandir_cursor", true))
 		mostrar_fps = bool(cfg.get_value("graficos", "mostrar_fps", true))
+		var modo_fps_guardado = str(cfg.get_value("graficos", "modo_fps", "vsync"))
+		if MODOS_FPS_VALIDOS.has(modo_fps_guardado):
+			modo_fps = modo_fps_guardado
+		else:
+			push_warning("Modo de FPS guardado no válido (%s); se usará VSync." % modo_fps_guardado)
+			modo_fps = "vsync"
 		mostrar_borde_campo = bool(cfg.get_value("graficos", "mostrar_borde_campo", true))
 		mostrar_videos = bool(cfg.get_value("graficos", "mostrar_videos", true))
 		permitir_skip_intro = bool(cfg.get_value("general", "permitir_skip_intro", true))
 		pantalla_completa = bool(cfg.get_value("graficos", "pantalla_completa", false))
+		var resolucion_guardada: Variant = cfg.get_value(
+			"graficos",
+			"resolucion_ventana",
+			Vector2i(1280, 720)
+		)
+		if resolucion_guardada is Vector2i and resolucion_guardada.x > 0 and resolucion_guardada.y > 0:
+			resolucion_ventana = resolucion_guardada
 		volumen_musica = clamp(float(cfg.get_value("audio", "volumen_musica", 0.85)), 0.0, 1.0)
 		volumen_efectos = clamp(float(cfg.get_value("audio", "volumen_efectos", 0.85)), 0.0, 1.0)
 		offset_global_ms = clampf(float(cfg.get_value("audio", "offset_global_ms", 0.0)), -500.0, 500.0)
@@ -91,6 +122,7 @@ func cargar_config():
 		if tecla_juego_2 == KEY_NONE or tecla_juego_2 == KEY_ESCAPE or tecla_juego_2 == tecla_juego_1:
 			tecla_juego_2 = KEY_X if tecla_juego_1 != KEY_X else KEY_Z
 	aplicar_modo_pantalla()
+	aplicar_modo_fps()
 
 func guardar_config():
 	var cfg = ConfigFile.new()
@@ -101,9 +133,11 @@ func guardar_config():
 	cfg.set_value("graficos", "rotar_cursor", rotar_cursor)
 	cfg.set_value("graficos", "expandir_cursor", expandir_cursor)
 	cfg.set_value("graficos", "mostrar_fps", mostrar_fps)
+	cfg.set_value("graficos", "modo_fps", modo_fps)
 	cfg.set_value("graficos", "mostrar_borde_campo", mostrar_borde_campo)
 	cfg.set_value("graficos", "mostrar_videos", mostrar_videos)
 	cfg.set_value("graficos", "pantalla_completa", pantalla_completa)
+	cfg.set_value("graficos", "resolucion_ventana", resolucion_ventana)
 	cfg.set_value("general", "permitir_skip_intro", permitir_skip_intro)
 	cfg.set_value("audio", "volumen_musica", volumen_musica)
 	cfg.set_value("audio", "volumen_efectos", volumen_efectos)
@@ -113,7 +147,30 @@ func guardar_config():
 	cfg.set_value("controles", "tecla_juego_2", tecla_juego_2)
 	cfg.save(RUTA_CONFIG)
 	aplicar_modo_pantalla()
+	aplicar_modo_fps()
 	config_cambiada.emit()
+
+func aplicar_modo_fps():
+	if not MODOS_FPS_VALIDOS.has(modo_fps):
+		push_error("Modo de FPS no válido: %s" % modo_fps)
+		return
+
+	var modo_vsync = DisplayServer.VSYNC_ENABLED
+	if modo_fps == "unlimited" or not ["vsync", "unlimited"].has(modo_fps):
+		modo_vsync = DisplayServer.VSYNC_DISABLED
+
+	if not OS.has_feature("web") and DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_vsync_mode(modo_vsync)
+
+	Engine.max_fps = 0 if modo_fps in ["vsync", "unlimited"] else int(modo_fps)
+
+func establecer_modo_fps(nuevo_modo: String) -> bool:
+	if not MODOS_FPS_VALIDOS.has(nuevo_modo):
+		push_error("No se puede establecer un modo de FPS no válido: %s" % nuevo_modo)
+		return false
+	modo_fps = nuevo_modo
+	guardar_config()
+	return true
 
 func obtener_offset_mapa(identificador: String) -> float:
 	return clampf(float(offsets_mapa.get(identificador, 0.0)), -50.0, 50.0)
@@ -131,11 +188,63 @@ func establecer_offset_mapa(identificador: String, offset_ms: float) -> void:
 func aplicar_modo_pantalla():
 	if OS.has_feature("web") or OS.has_feature("android") or OS.has_feature("ios"):
 		return
+	if DisplayServer.get_name() == "headless":
+		return
+	var resoluciones = obtener_resoluciones_ventana()
+	if not resoluciones.has(resolucion_ventana) and not resoluciones.is_empty():
+		resolucion_ventana = resoluciones.back()
 	var modo_actual = DisplayServer.window_get_mode()
-	if pantalla_completa and modo_actual != DisplayServer.WINDOW_MODE_FULLSCREEN:
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
-	elif not pantalla_completa and modo_actual == DisplayServer.WINDOW_MODE_FULLSCREEN:
+	if pantalla_completa:
+		if modo_actual != DisplayServer.WINDOW_MODE_FULLSCREEN:
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+		return
+	var cambio_modo = modo_actual != DisplayServer.WINDOW_MODE_WINDOWED
+	if cambio_modo:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+	var tamano_pantalla = DisplayServer.screen_get_size(DisplayServer.window_get_current_screen())
+	var tamano_objetivo = resolucion_ventana
+	if tamano_pantalla.x > 0 and tamano_pantalla.y > 0:
+		tamano_objetivo.x = mini(tamano_objetivo.x, tamano_pantalla.x)
+		tamano_objetivo.y = mini(tamano_objetivo.y, tamano_pantalla.y)
+	var cambio_tamano = DisplayServer.window_get_size() != tamano_objetivo
+	if cambio_tamano:
+		DisplayServer.window_set_size(tamano_objetivo)
+	if cambio_modo or cambio_tamano:
+		var pantalla_actual = DisplayServer.window_get_current_screen()
+		var origen_pantalla = DisplayServer.screen_get_position(pantalla_actual)
+		var tamano_pantalla_actual = DisplayServer.screen_get_size(pantalla_actual)
+		var posicion = origen_pantalla + Vector2i(
+			(tamano_pantalla_actual.x - tamano_objetivo.x) / 2,
+			(tamano_pantalla_actual.y - tamano_objetivo.y) / 2
+		)
+		DisplayServer.window_set_position(posicion)
+
+func obtener_resoluciones_ventana() -> Array[Vector2i]:
+	var resoluciones: Array[Vector2i] = []
+	var tamano_pantalla = DisplayServer.screen_get_size()
+	var tamano_pantalla_valido = tamano_pantalla.x > 0 and tamano_pantalla.y > 0
+	for resolucion in RESOLUCIONES_PREDEFINIDAS:
+		if (
+			not tamano_pantalla_valido
+			or (resolucion.x <= tamano_pantalla.x and resolucion.y <= tamano_pantalla.y)
+		):
+			resoluciones.append(resolucion)
+	if tamano_pantalla_valido and not resoluciones.has(tamano_pantalla):
+		resoluciones.append(tamano_pantalla)
+	if (
+		resolucion_ventana.x > 0
+		and resolucion_ventana.y > 0
+		and (not tamano_pantalla_valido
+			or (resolucion_ventana.x <= tamano_pantalla.x and resolucion_ventana.y <= tamano_pantalla.y))
+		and not resoluciones.has(resolucion_ventana)
+	):
+		resoluciones.append(resolucion_ventana)
+	resoluciones.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		var area_a = a.x * a.y
+		var area_b = b.x * b.y
+		return area_a < area_b or (area_a == area_b and a.x < b.x)
+	)
+	return resoluciones
 
 func escanear_skins() -> Array[String]:
 	var lista: Array[String] = ["Default"]
@@ -228,6 +337,9 @@ func _reiniciar_valores_default():
 	color_borde_slider = Color(1.0, 1.0, 1.0, 0.85)
 	tiene_track_override = false
 	color_track_slider = Color(0.15, 0.15, 0.2, 0.95)
+	color_menu_glow = Color(0.28, 0.65, 0.9)
+	color_song_select_active_text = Color(0.92, 0.96, 1.0)
+	color_song_select_inactive_text = Color(0.72, 0.79, 0.9)
 	texturas.clear()
 	digitos_combo.clear()
 	digitos_combo.resize(10)
@@ -261,9 +373,13 @@ func cargar_skin(nombre_skin: String):
 		"spinner-circle", "spinner-approachcircle", "spinner-background",
 		"scorebar-bg", "scorebar-colour", "scorebar-marker",
 		"scorebar-ki", "scorebar-kidanger", "scorebar-kidanger2",
+		"ranking-panel", "ranking-title", "ranking-maxcombo", "ranking-accuracy",
+		"ranking-x", "ranking-xh", "ranking-s", "ranking-sh",
+		"ranking-a", "ranking-b", "ranking-c", "ranking-d",
+		"ranking-300", "ranking-300g", "ranking-300k", "ranking-100", "ranking-100k", "ranking-50", "ranking-miss",
 		"fail-background", "section-fail",
 		"pause-overlay", "pause-continue", "pause-retry", "pause-back",
-		"hit300", "hit100", "hit50", "hit0"
+		"hit300", "hit300g", "hit300k", "hit100", "hit100k", "hit50", "hit0"
 	]
 	for clave in claves_tex:
 		texturas[clave] = _cargar_textura_skin(mapa_archivos, clave)
@@ -357,6 +473,18 @@ func _parsear_skin_ini(ruta_ini: String):
 				if col_t != Color.TRANSPARENT:
 					tiene_track_override = true
 					color_track_slider = col_t
+			elif clave == "menuglow":
+				var color_glow = _parsear_color_rgb(valor)
+				if color_glow != Color.TRANSPARENT:
+					color_menu_glow = color_glow
+			elif clave == "songselectactivetext":
+				var color_activo = _parsear_color_rgb(valor)
+				if color_activo != Color.TRANSPARENT:
+					color_song_select_active_text = color_activo
+			elif clave == "songselectinactivetext":
+				var color_inactivo = _parsear_color_rgb(valor)
+				if color_inactivo != Color.TRANSPARENT:
+					color_song_select_inactive_text = color_inactivo
 		elif seccion == "[fonts]":
 			if clave == "hitcircleprefix" and valor != "":
 				hitcircle_prefix = valor

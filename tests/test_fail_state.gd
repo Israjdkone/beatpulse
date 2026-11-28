@@ -13,21 +13,33 @@ func _ejecutar():
 	var skin_manager = game.get("skin_manager")
 	var player: AudioStreamPlayer = game.get("reproductor_derrota")
 	var sonido_respaldo = game.get("sonido_derrota_sintetico")
+	skin_manager.failsound = null
+	game.call("aplicar_configuracion_visual")
 	if sonido_respaldo == null or player.stream != sonido_respaldo:
 		push_error("No se creó el sonido de derrota de respaldo")
 		quit(1)
 		return
 
+	var musica = AudioStreamWAV.new()
+	musica.format = AudioStreamWAV.FORMAT_16_BITS
+	musica.mix_rate = 44100
+	var muestras_musica = PackedByteArray()
+	muestras_musica.resize(44100 * 2 * 5)
+	musica.data = muestras_musica
+	var reproductor_musica: AudioStreamPlayer = game.get_node("AudioStreamPlayer")
+	reproductor_musica.stream = musica
+	reproductor_musica.play()
+
 	var sonido_skin = AudioStreamWAV.new()
 	sonido_skin.format = AudioStreamWAV.FORMAT_16_BITS
 	sonido_skin.mix_rate = 44100
 	var samples = PackedByteArray()
-	samples.resize(44100 * 2)
+	samples.resize(44100 * 2 * 5)
 	sonido_skin.data = samples
 	var textura_fallo = ImageTexture.create_from_image(Image.create(16, 8, false, Image.FORMAT_RGBA8))
 	var textura_seccion = ImageTexture.create_from_image(Image.create(12, 4, false, Image.FORMAT_RGBA8))
-	var textura_reintentar = ImageTexture.create_from_image(Image.create(16, 5, false, Image.FORMAT_RGBA8))
-	var textura_volver = ImageTexture.create_from_image(Image.create(16, 5, false, Image.FORMAT_RGBA8))
+	var textura_reintentar = ImageTexture.create_from_image(Image.create(1360, 70, false, Image.FORMAT_RGBA8))
+	var textura_volver = ImageTexture.create_from_image(Image.create(1360, 70, false, Image.FORMAT_RGBA8))
 	skin_manager.failsound = sonido_skin
 	skin_manager.texturas["fail-background"] = {"tex": textura_fallo, "hd": false}
 	skin_manager.texturas["section-fail"] = {"tex": textura_seccion, "hd": false}
@@ -60,6 +72,10 @@ func _ejecutar():
 		push_error("La partida no terminó al llegar a cero de vida")
 		quit(1)
 		return
+	if reproductor_musica.playing:
+		push_error("La música del mapa siguió reproduciéndose durante la derrota")
+		quit(1)
+		return
 	if not game.get("panel_derrota").visible or game.get("panel_resultados").visible:
 		push_error("No se mostró la animación de derrota antes de los resultados")
 		quit(1)
@@ -90,6 +106,10 @@ func _ejecutar():
 		push_error("El menú final de derrota no usó el fondo de la skin activa")
 		quit(1)
 		return
+	if not player.playing:
+		push_error("El sonido de derrota se detuvo antes de que el jugador reintentara o saliera")
+		quit(1)
+		return
 	if game.get("centro_resultados").visible or not game.get("acciones_fallo_skin").visible:
 		push_error("El panel genérico se superpuso sobre el menú de derrota de la skin")
 		quit(1)
@@ -111,6 +131,23 @@ func _ejecutar():
 		or estilo_volver.texture != textura_volver
 	):
 		push_error("Los botones del menú de derrota no usaron la skin activa")
+		quit(1)
+		return
+	for boton in [game.get("btn_fallo_skin_reintentar"), game.get("btn_fallo_skin_volver")]:
+		if boton.custom_minimum_size.y < 40.0 or boton.anchor_left != 0.0 or boton.anchor_right != 1.0:
+			push_error("El botón ancho de la skin no se ajustó al ancho del menú de derrota")
+			quit(1)
+			return
+
+	game.get("btn_fallo_skin_reintentar").emit_signal("pressed")
+	if player.playing:
+		push_error("El sonido de derrota siguió reproduciéndose al reintentar")
+		quit(1)
+		return
+	player.play()
+	game.call("volver_al_menu")
+	if player.playing:
+		push_error("El sonido de derrota siguió reproduciéndose al salir del nivel")
 		quit(1)
 		return
 

@@ -28,15 +28,15 @@ static func ffmpeg_disponible() -> bool:
 	return not OS.get_environment("PATH").is_empty() and _buscar_ffmpeg() != ""
 
 
-## En Android/iOS no hay ffmpeg, pero el sistema sí sabe decodificar mp4/webm/mkv
-## mediante Media Foundation / MediaCodec. Godot lo expone con VideoStreamPlayer
-## cuando el stream se carga desde un archivo (no desde memoria).
+## El reproductor de Godot solo decodifica Ogg Theora sin una extensión adicional.
 static func video_nativo_disponible() -> bool:
 	return OS.has_feature("android") or OS.has_feature("ios")
 
-
 static func extension_nativa(nombre: String) -> bool:
-	return ["mp4", "m4v", "webm", "mkv", "mov", "3gp", "avi"].has(nombre.get_extension().to_lower())
+	return nombre.get_extension().to_lower() == "ogv"
+
+static func extension_android(nombre: String) -> bool:
+	return ["mp4", "m4v", "webm", "mkv", "3gp"].has(nombre.get_extension().to_lower())
 
 
 static func _buscar_ffmpeg() -> String:
@@ -89,12 +89,7 @@ func cargar_video_nativo(ruta_osz: String, nombre_video: String) -> VideoStream:
 		var th = VideoStreamTheora.new()
 		th.file = ruta
 		return th
-	# Android/iOS: VideoStreamPlayer usa MediaCodec/AVFoundation para mp4/webm/mkv.
-	# VideoStream es una clase base sin decodificador; hay que usar VideoStreamTheora
-	# o dejar que el reproductor abra el archivo directamente.
-	var st = VideoStreamTheora.new()
-	st.file = ruta
-	return st
+	return null
 
 
 func crear_reproductor() -> VideoStreamPlayer:

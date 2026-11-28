@@ -8,10 +8,19 @@ const EntradaMgr = preload("res://entrada_juego.gd")
 const NetMgr = preload("res://net_manager.gd")
 const PerfilMgr = preload("res://perfil_manager.gd")
 const TIEMPO_MINIMO_SKIP_INTRO: float = 1.0
+const ESPERA_RESULTADOS_TRAS_ULTIMA_NOTA: float = 2.5
+const FRACCION_AUDIO_CERCANA_AL_FINAL: float = 0.06
+const UMBRAL_MAXIMO_AUDIO_CERCANO_AL_FINAL: float = 10.0
+const INTERVALO_ACTUALIZACION_FPS_UI: float = 0.25
+const INTERVALO_ACTUALIZACION_HUD_ENTRADA_USEC: int = 16667
+const TEXTURA_INDICADOR_GEKI = preload("res://assets/judgements/geki.png")
+const TEXTURA_INDICADOR_KATU = preload("res://assets/judgements/katu.png")
+const AndroidVideoPlayerScript = preload("res://android_video_player.gd")
 
 @export_global_file("*.osz") var archivo_osz: String = ""
 
 var notas_pendientes = []
+var indice_nota_pendiente: int = 0
 var escala_campo: float = 1.0
 var margen_campo: Vector2 = Vector2.ZERO
 var radio_escalado: float = 36.0
@@ -24,8 +33,10 @@ var fondo_sprite: Sprite2D
 var video_manager: VideoMgr
 var video_player: VideoStreamPlayer
 var video_player_nativo: VideoStreamPlayer
+var video_player_android: Variant
 var video_activo: bool = false
 var video_es_nativo: bool = false
+var video_es_android: bool = false
 var video_pendiente: Dictionary = {}
 var lbl_estado_video: Label
 
@@ -36,16 +47,26 @@ var conteo_300: int = 0
 var conteo_100: int = 0
 var conteo_50: int = 0
 var conteo_miss: int = 0
+var conteo_geki: int = 0
+var conteo_katu_300: int = 0
+var conteo_katu_100: int = 0
+var resultados_por_combo_set: Dictionary = {}
 var multiplicador_dificultad: float = 3.0
 var overall_difficulty: float = 5.0
 var hp_drain_rate: float = 5.0
 var vida_actual: float = 100.0
 var vida_hud_mostrada: float = 100.0
-const VELOCIDAD_ANIMACION_VIDA_HUD: float = 48.0
+const SUAVIZADO_VIDA_HUD: float = 8.0
 var periodos_descanso: Array[Vector2] = []
+var periodos_sin_drenaje: Array[Vector2] = []
+var drenaje_hp_por_segundo: float = 0.0
 var derrota_pendiente: bool = false
 var partida_perdida: bool = false
+var tiempo_fin_ultima_nota: float = 0.0
+var tiempo_fin_audio_mapa: float = 0.0
 var tiempo_fin_mapa: float = 0.0
+var esperar_fin_medios_natural: bool = false
+var continuar_media_en_resultados: bool = false
 var tiempo_jugado_seg: float = 0.0
 var partida_terminada: bool = false
 var total_objetos_mapa: int = 0
@@ -71,6 +92,7 @@ var idx_hitsound: int = 0
 var hitsound_sintetico: AudioStreamWAV
 var sonido_derrota_sintetico: AudioStreamWAV
 var reproductor_derrota: AudioStreamPlayer
+var volumen_musica_base_db: float = 0.0
 
 var skin_manager: SkinManager
 var cursor_osu: CursorOsu
@@ -93,6 +115,14 @@ var lbl_hud_tecla_1: Label
 var lbl_hud_tecla_2: Label
 var lbl_hud_mouse_izq: Label
 var lbl_hud_mouse_der: Label
+var pulsaciones_tecla_1: int = 0
+var pulsaciones_tecla_2: int = 0
+var pulsaciones_mouse_izq: int = 0
+var pulsaciones_mouse_der: int = 0
+var indicador_tecla_1_hasta_ms: int = 0
+var indicador_tecla_2_hasta_ms: int = 0
+var indicador_mouse_izq_hasta_ms: int = 0
+var indicador_mouse_der_hasta_ms: int = 0
 
 var panel_menu_principal: Control
 var panel_opciones: Control
@@ -119,14 +149,32 @@ var panel_selector: Control
 var btn_volver: Button
 var btn_saltar_intro: Button
 var lbl_fps: Label
+var _tiempo_actualizacion_fps_ui: float = 0.0
+var _proxima_actualizacion_hud_entrada_usec: int = 0
 var lbl_preparate: Label
 var lbl_titulo_sel: Label
 var lbl_info_sel: Label
+var panel_cabecera_selector: PanelContainer
+var panel_record_selector: PanelContainer
+var panel_lateral_selector: PanelContainer
+var botones_selector_estaticos: Array[Button] = []
+var color_acento_selector: Color = Color(0.28, 0.65, 0.9)
+var color_texto_activo_selector: Color = Color(0.92, 0.96, 1.0)
+var color_texto_inactivo_selector: Color = Color(0.72, 0.79, 0.9)
+var lbl_rango_personal_sel: Label
+var lbl_score_personal_sel: Label
+var lbl_precision_personal_sel: Label
+var lbl_conteo_mapas_sel: Label
 var lbl_offset_mapa_sel: Label
 var controles_offset_mapa: Control
 var botones_offset_mapa: Array[Button] = []
 var lbl_skin_menu: Label
 var lbl_logo_titulo: Label
+var lbl_cancion_menu: Label
+var btn_cancion_anterior_menu: Button
+var btn_cancion_play_menu: Button
+var btn_cancion_siguiente_menu: Button
+var preview_menu_pausado: bool = false
 var btn_tecla_juego_1: Button
 var btn_tecla_juego_2: Button
 var lbl_estado_teclas: Label
@@ -137,6 +185,8 @@ var dialogo_archivo: FileDialog
 var dialogo_skin: FileDialog
 var ventana_osu: Control
 var selector_skin: OptionButton
+var selector_resolucion: OptionButton
+var selector_fps: OptionButton
 
 var lbl_res_titulo: Label
 var lbl_res_rango: Label
@@ -145,6 +195,19 @@ var lbl_res_acc: Label
 var lbl_res_combo: Label
 var lbl_res_tiempo: Label
 var lbl_res_conteos: Label
+var lbl_res_subtitulo: Label
+var lbl_res_etiqueta: Label
+var img_res_titulo_skin: TextureRect
+var img_res_rango: TextureRect
+var img_res_accuracy_skin: TextureRect
+var img_res_combo_skin: TextureRect
+var lbl_res_accuracy_titulo: Label
+var lbl_res_combo_titulo: Label
+var panel_visual_resultados: PanelContainer
+var barra_res_precision: ProgressBar
+var img_res_hits: Array[TextureRect] = []
+var lbl_res_hit_values: Array[Label] = []
+var lbl_res_hit_percentages: Array[Label] = []
 var lista_res_ranking: VBoxContainer
 var fondo_resultados_skin: TextureRect
 var fondo_resultados_sombra: ColorRect
@@ -235,6 +298,8 @@ func _ready():
 	
 	entrada = EntradaMgr.new()
 	add_child(entrada)
+	entrada.tecla_pulsada.connect(_registrar_pulsacion_tecla)
+	entrada.boton_mouse_pulsado.connect(_registrar_pulsacion_mouse)
 	configurar_jugadores_locales(1)
 	
 	red = NetMgr.new()
@@ -255,6 +320,10 @@ func _ready():
 	add_child(video_player)
 	video_player_nativo = video_manager.crear_reproductor_nativo()
 	add_child(video_player_nativo)
+	if OS.has_feature("android"):
+		video_player_android = AndroidVideoPlayerScript.new()
+		video_player_android.video_error.connect(_on_android_video_error)
+		add_child(video_player_android)
 	
 	contenedor_notas = Node2D.new()
 	add_child(contenedor_notas)
@@ -353,6 +422,7 @@ func aplicar_configuracion_visual():
 	_aplicar_skin_panel_pausa()
 	_aplicar_skin_animacion_derrota()
 	_aplicar_skin_panel_resultados(partida_perdida)
+	_aplicar_skin_selector()
 	var brillo = clamp(1.0 - skin_manager.opacidad_fondo, 0.0, 1.0)
 	if fondo_sprite != null:
 		fondo_sprite.modulate = Color(brillo, brillo, brillo, 1.0)
@@ -360,6 +430,8 @@ func aplicar_configuracion_visual():
 		video_player.modulate = Color(brillo, brillo, brillo, 1.0)
 	if video_player_nativo != null:
 		video_player_nativo.modulate = Color(brillo, brillo, brillo, 1.0)
+	if video_player_android != null:
+		video_player_android.modulate = Color(brillo, brillo, brillo, 1.0)
 	if lbl_fps != null:
 		lbl_fps.visible = skin_manager.mostrar_fps
 	colores_combo = skin_manager.colores_combo.duplicate()
@@ -374,11 +446,91 @@ func aplicar_configuracion_visual():
 		reproductor_derrota.volume_db = db_hs
 		
 	var db_mus = -80.0 if skin_manager.volumen_musica <= 0.01 else linear_to_db(skin_manager.volumen_musica)
+	volumen_musica_base_db = db_mus
 	$AudioStreamPlayer.volume_db = db_mus
 	
 	if lbl_skin_menu != null:
 		lbl_skin_menu.text = "Skin activa: %s" % skin_manager.skin_activa
 	queue_redraw()
+
+func _aplicar_skin_selector():
+	if skin_manager == null:
+		return
+
+	color_acento_selector = skin_manager.color_menu_glow
+	if color_acento_selector.get_luminance() < 0.18:
+		color_acento_selector = color_acento_selector.lightened(0.28)
+	color_texto_activo_selector = _color_texto_selector_legible(
+		skin_manager.color_song_select_active_text,
+		Color(0.94, 0.97, 1.0)
+	)
+	color_texto_inactivo_selector = _color_texto_selector_legible(
+		skin_manager.color_song_select_inactive_text,
+		Color(0.76, 0.82, 0.92)
+	)
+
+	var borde_acento = Color(
+		color_acento_selector.r,
+		color_acento_selector.g,
+		color_acento_selector.b,
+		0.72
+	)
+	if panel_cabecera_selector != null:
+		panel_cabecera_selector.add_theme_stylebox_override(
+			"panel",
+			crear_estilo_tarjeta(Color(0.018, 0.032, 0.055, 0.96), borde_acento)
+		)
+	if panel_record_selector != null:
+		panel_record_selector.add_theme_stylebox_override(
+			"panel",
+			crear_estilo_tarjeta(
+				Color(0.035, 0.06, 0.095, 0.96),
+				Color(color_acento_selector.r, color_acento_selector.g, color_acento_selector.b, 0.4)
+			)
+		)
+	if panel_lateral_selector != null:
+		panel_lateral_selector.add_theme_stylebox_override(
+			"panel",
+			crear_estilo_tarjeta(Color(0.025, 0.04, 0.065, 0.95), borde_acento)
+		)
+
+	if lbl_titulo_sel != null:
+		lbl_titulo_sel.modulate = color_texto_activo_selector
+	if lbl_info_sel != null:
+		lbl_info_sel.modulate = color_texto_inactivo_selector
+	if lbl_offset_mapa_sel != null:
+		lbl_offset_mapa_sel.modulate = color_texto_inactivo_selector
+	if lbl_conteo_mapas_sel != null:
+		lbl_conteo_mapas_sel.modulate = color_acento_selector.lightened(0.2)
+	if panel_selector != null:
+		var titulo_biblioteca = panel_selector.find_child("TituloBibliotecaMapas", true, false) as Label
+		if titulo_biblioteca != null:
+			titulo_biblioteca.modulate = color_texto_activo_selector
+
+	var color_boton_secundario = Color(
+		color_acento_selector.r * 0.3 + 0.025,
+		color_acento_selector.g * 0.3 + 0.03,
+		color_acento_selector.b * 0.3 + 0.045,
+		0.98
+	)
+	var color_boton_jugar = color_acento_selector
+	if color_boton_jugar.get_luminance() > 0.5:
+		color_boton_jugar = color_boton_jugar.darkened(0.55)
+	for boton in botones_selector_estaticos:
+		if not is_instance_valid(boton):
+			continue
+		if boton == boton_jugar:
+			_estilizar_boton_menu(boton, color_boton_jugar, 18)
+		else:
+			_estilizar_boton_menu(boton, color_boton_secundario, 14)
+
+	if lista_canciones_vbox != null:
+		construir_lista_visual()
+
+func _color_texto_selector_legible(color: Color, respaldo: Color) -> Color:
+	if color.get_luminance() < 0.3:
+		return color.lerp(respaldo, 0.78)
+	return color
 
 func reproducir_hitsound():
 	if pool_hitsounds.is_empty():
@@ -394,6 +546,99 @@ func crear_estilo_tarjeta(color_fondo: Color, color_borde: Color) -> StyleBoxFla
 	sb.set_corner_radius_all(8)
 	sb.set_content_margin_all(12)
 	return sb
+
+func _estilizar_boton_menu(boton: Button, color: Color, tam_fuente: int = 16):
+	var normal = StyleBoxFlat.new()
+	normal.bg_color = color
+	normal.border_color = color.lightened(0.22)
+	normal.set_border_width_all(1)
+	normal.border_width_left = 4
+	normal.set_corner_radius_all(10)
+	normal.set_content_margin_all(12)
+	normal.shadow_color = Color(0.0, 0.0, 0.0, 0.28)
+	normal.shadow_size = 4
+	normal.shadow_offset = Vector2(0.0, 2.0)
+	var hover: StyleBoxFlat = normal.duplicate()
+	hover.bg_color = color.lightened(0.14)
+	hover.border_color = Color(0.76, 0.94, 1.0, 0.95)
+	var pressed: StyleBoxFlat = normal.duplicate()
+	pressed.bg_color = color.darkened(0.16)
+	boton.add_theme_stylebox_override("normal", normal)
+	boton.add_theme_stylebox_override("hover", hover)
+	boton.add_theme_stylebox_override("pressed", pressed)
+	boton.add_theme_stylebox_override("focus", hover)
+	boton.add_theme_color_override("font_color", Color(0.96, 0.97, 1.0))
+	boton.add_theme_color_override("font_hover_color", Color.WHITE)
+	boton.add_theme_font_size_override("font_size", tam_fuente)
+	boton.alignment = HORIZONTAL_ALIGNMENT_LEFT
+
+func _crear_boton_reproductor_menu(texto: String, ayuda: String) -> Button:
+	var boton = Button.new()
+	boton.text = texto
+	boton.tooltip_text = ayuda
+	boton.flat = true
+	boton.focus_mode = Control.FOCUS_NONE
+	boton.custom_minimum_size = Vector2(32, 34)
+	boton.add_theme_font_size_override("font_size", 22)
+	boton.add_theme_color_override("font_color", Color(0.82, 0.91, 1.0))
+	boton.add_theme_color_override("font_hover_color", Color.WHITE)
+	return boton
+
+func _actualizar_reproductor_menu():
+	var mapa_valido = indice_mapa_sel >= 0 and indice_mapa_sel < biblioteca_mapas.size()
+	var reproductor: AudioStreamPlayer = $AudioStreamPlayer
+	if lbl_cancion_menu != null:
+		if mapa_valido:
+			var mapa: Dictionary = biblioteca_mapas[indice_mapa_sel]
+			lbl_cancion_menu.text = "%s - %s" % [
+				str(mapa.get("artista", "Artista desconocido")),
+				str(mapa.get("titulo", "Sin título"))
+			]
+		else:
+			lbl_cancion_menu.text = "No hay canciones cargadas"
+	if btn_cancion_anterior_menu != null:
+		btn_cancion_anterior_menu.disabled = not mapa_valido
+	if btn_cancion_siguiente_menu != null:
+		btn_cancion_siguiente_menu.disabled = not mapa_valido
+	if btn_cancion_play_menu != null:
+		btn_cancion_play_menu.disabled = not mapa_valido or reproductor.stream == null
+		btn_cancion_play_menu.text = "▶" if preview_menu_pausado else "Ⅱ"
+		btn_cancion_play_menu.tooltip_text = "Reproducir canción" if preview_menu_pausado else "Pausar canción"
+
+func _alternar_preview_menu():
+	if indice_mapa_sel < 0 or indice_mapa_sel >= biblioteca_mapas.size():
+		return
+	var reproductor: AudioStreamPlayer = $AudioStreamPlayer
+	if reproductor.stream == null:
+		return
+	preview_menu_pausado = not preview_menu_pausado
+	reproductor.stream_paused = preview_menu_pausado
+	if not preview_menu_pausado and not reproductor.playing:
+		reproductor.play(tiempo_preview_seg)
+	_actualizar_reproductor_menu()
+
+func _cancion_anterior_menu():
+	_mover_cancion_preview(-1)
+
+func _cancion_siguiente_menu():
+	_mover_cancion_preview(1)
+
+func _mover_cancion_preview(direccion: int):
+	if biblioteca_mapas.is_empty() or direccion == 0:
+		return
+	var siguiente = 0
+	if indice_mapa_sel >= 0 and indice_mapa_sel < biblioteca_mapas.size():
+		siguiente = posmod(indice_mapa_sel + direccion, biblioteca_mapas.size())
+	elif direccion < 0:
+		siguiente = biblioteca_mapas.size() - 1
+	if siguiente == indice_mapa_sel:
+		preview_menu_pausado = false
+		$AudioStreamPlayer.stream_paused = false
+		if $AudioStreamPlayer.stream != null:
+			$AudioStreamPlayer.play(tiempo_preview_seg)
+		_actualizar_reproductor_menu()
+		return
+	seleccionar_cancion(siguiente, 0)
 
 func crear_interfaz_osu():
 	capa_ui = CanvasLayer.new()
@@ -466,27 +711,130 @@ func crear_interfaz_osu():
 	panel_selector.set_anchors_preset(Control.PRESET_FULL_RECT)
 	panel_selector.visible = false
 	capa_ui.add_child(panel_selector)
+
+	var sombra_selector = ColorRect.new()
+	sombra_selector.name = "FondoSelectorOscuro"
+	sombra_selector.color = Color(0.008, 0.014, 0.03, 0.48)
+	sombra_selector.set_anchors_preset(Control.PRESET_FULL_RECT)
+	sombra_selector.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel_selector.add_child(sombra_selector)
 	
 	var margen = MarginContainer.new()
 	margen.set_anchors_preset(Control.PRESET_FULL_RECT)
-	margen.add_theme_constant_override("margin_left", 24)
-	margen.add_theme_constant_override("margin_right", 24)
-	margen.add_theme_constant_override("margin_top", 24)
-	margen.add_theme_constant_override("margin_bottom", 42)
+	margen.add_theme_constant_override("margin_left", 28)
+	margen.add_theme_constant_override("margin_right", 28)
+	margen.add_theme_constant_override("margin_top", 22)
+	margen.add_theme_constant_override("margin_bottom", 28)
 	panel_selector.add_child(margen)
+
+	var selector_layout = VBoxContainer.new()
+	selector_layout.add_theme_constant_override("separation", 12)
+	margen.add_child(selector_layout)
+
+	panel_cabecera_selector = PanelContainer.new()
+	panel_cabecera_selector.name = "CabeceraMapaSeleccionado"
+	panel_cabecera_selector.custom_minimum_size.y = 90
+	panel_cabecera_selector.add_theme_stylebox_override(
+		"panel",
+		crear_estilo_tarjeta(Color(0.018, 0.032, 0.055, 0.94), Color(0.26, 0.65, 0.92, 0.68))
+	)
+	selector_layout.add_child(panel_cabecera_selector)
+
+	var contenido_cabecera = HBoxContainer.new()
+	contenido_cabecera.add_theme_constant_override("separation", 20)
+	panel_cabecera_selector.add_child(contenido_cabecera)
+
+	var datos_mapa_cabecera = VBoxContainer.new()
+	datos_mapa_cabecera.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	datos_mapa_cabecera.alignment = BoxContainer.ALIGNMENT_CENTER
+	datos_mapa_cabecera.add_theme_constant_override("separation", 4)
+	contenido_cabecera.add_child(datos_mapa_cabecera)
+
+	lbl_titulo_sel = Label.new()
+	lbl_titulo_sel.text = "Elige un mapa"
+	lbl_titulo_sel.add_theme_font_size_override("font_size", 25)
+	lbl_titulo_sel.modulate = Color(0.96, 0.98, 1.0)
+	lbl_titulo_sel.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	datos_mapa_cabecera.add_child(lbl_titulo_sel)
+
+	lbl_info_sel = Label.new()
+	lbl_info_sel.text = "Importa un paquete .osz o descarga mapas para empezar."
+	lbl_info_sel.modulate = Color(0.7, 0.8, 0.92)
+	lbl_info_sel.add_theme_font_size_override("font_size", 13)
+	lbl_info_sel.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	datos_mapa_cabecera.add_child(lbl_info_sel)
+
+	panel_record_selector = PanelContainer.new()
+	panel_record_selector.name = "RecordPersonalDificultad"
+	panel_record_selector.custom_minimum_size = Vector2(270, 0)
+	panel_record_selector.add_theme_stylebox_override(
+		"panel",
+		crear_estilo_tarjeta(Color(0.035, 0.06, 0.095, 0.94), Color(0.28, 0.58, 0.8, 0.35))
+	)
+	contenido_cabecera.add_child(panel_record_selector)
+
+	var contenido_mejor = VBoxContainer.new()
+	contenido_mejor.alignment = BoxContainer.ALIGNMENT_CENTER
+	contenido_mejor.add_theme_constant_override("separation", 3)
+	panel_record_selector.add_child(contenido_mejor)
+
+	var lbl_mejor_titulo = Label.new()
+	lbl_mejor_titulo.text = "MEJOR RESULTADO PERSONAL"
+	lbl_mejor_titulo.add_theme_font_size_override("font_size", 10)
+	lbl_mejor_titulo.modulate = Color(0.63, 0.76, 0.9)
+	contenido_mejor.add_child(lbl_mejor_titulo)
+
+	var fila_mejor = HBoxContainer.new()
+	fila_mejor.add_theme_constant_override("separation", 10)
+	contenido_mejor.add_child(fila_mejor)
+
+	lbl_rango_personal_sel = Label.new()
+	lbl_rango_personal_sel.text = "—"
+	lbl_rango_personal_sel.custom_minimum_size.x = 48
+	lbl_rango_personal_sel.add_theme_font_size_override("font_size", 30)
+	lbl_rango_personal_sel.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_rango_personal_sel.modulate = Color(0.52, 0.61, 0.73)
+	fila_mejor.add_child(lbl_rango_personal_sel)
+
+	var datos_mejor = VBoxContainer.new()
+	datos_mejor.alignment = BoxContainer.ALIGNMENT_CENTER
+	datos_mejor.add_theme_constant_override("separation", 1)
+	fila_mejor.add_child(datos_mejor)
+
+	lbl_score_personal_sel = Label.new()
+	lbl_score_personal_sel.text = "Sin partidas aún"
+	lbl_score_personal_sel.add_theme_font_size_override("font_size", 13)
+	lbl_score_personal_sel.modulate = Color(0.92, 0.95, 1.0)
+	datos_mejor.add_child(lbl_score_personal_sel)
+
+	lbl_precision_personal_sel = Label.new()
+	lbl_precision_personal_sel.text = "Juega una dificultad para registrar tu rango"
+	lbl_precision_personal_sel.add_theme_font_size_override("font_size", 10)
+	lbl_precision_personal_sel.modulate = Color(0.65, 0.74, 0.87)
+	datos_mejor.add_child(lbl_precision_personal_sel)
 	
 	var hbox = HBoxContainer.new()
-	hbox.add_theme_constant_override("separation", 24)
-	margen.add_child(hbox)
+	hbox.add_theme_constant_override("separation", 16)
+	hbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	selector_layout.add_child(hbox)
 	
-	var panel_izq = PanelContainer.new()
-	panel_izq.custom_minimum_size = Vector2(310, 0)
-	panel_izq.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.08, 0.09, 0.13, 0.86), Color(0.3, 0.65, 1.0, 0.5)))
-	hbox.add_child(panel_izq)
+	panel_lateral_selector = PanelContainer.new()
+	panel_lateral_selector.custom_minimum_size = Vector2(320, 0)
+	panel_lateral_selector.add_theme_stylebox_override(
+		"panel",
+		crear_estilo_tarjeta(Color(0.025, 0.04, 0.065, 0.91), Color(0.24, 0.62, 0.9, 0.68))
+	)
+	hbox.add_child(panel_lateral_selector)
 	
 	var vbox_izq = VBoxContainer.new()
-	vbox_izq.add_theme_constant_override("separation", 12)
-	panel_izq.add_child(vbox_izq)
+	vbox_izq.add_theme_constant_override("separation", 10)
+	panel_lateral_selector.add_child(vbox_izq)
+
+	var lbl_seleccion = Label.new()
+	lbl_seleccion.text = "NAVEGACIÓN"
+	lbl_seleccion.add_theme_font_size_override("font_size", 12)
+	lbl_seleccion.modulate = Color(0.55, 0.82, 1.0)
+	vbox_izq.add_child(lbl_seleccion)
 	
 	var barra_nav = HBoxContainer.new()
 	barra_nav.add_theme_constant_override("separation", 8)
@@ -496,33 +844,23 @@ func crear_interfaz_osu():
 	btn_menu_inicio.text = "← Menú"
 	btn_menu_inicio.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_menu_inicio.pressed.connect(_volver_desde_selector)
+	botones_selector_estaticos.append(btn_menu_inicio)
 	barra_nav.add_child(btn_menu_inicio)
 	
 	var btn_opciones_sel = Button.new()
 	btn_opciones_sel.text = "Opciones"
 	btn_opciones_sel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_opciones_sel.pressed.connect(mostrar_opciones)
+	botones_selector_estaticos.append(btn_opciones_sel)
 	barra_nav.add_child(btn_opciones_sel)
 	
 	var btn_ranking_sel = Button.new()
 	btn_ranking_sel.text = "Ranking"
 	btn_ranking_sel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_ranking_sel.pressed.connect(func(): mostrar_ranking(false))
+	botones_selector_estaticos.append(btn_ranking_sel)
 	barra_nav.add_child(btn_ranking_sel)
 	
-	lbl_titulo_sel = Label.new()
-	lbl_titulo_sel.text = "Sin mapas aún"
-	lbl_titulo_sel.add_theme_font_size_override("font_size", 20)
-	lbl_titulo_sel.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	vbox_izq.add_child(lbl_titulo_sel)
-	
-	lbl_info_sel = Label.new()
-	lbl_info_sel.text = "Usa 'Importar .osz...' o 'Descargar mapas online' para añadir canciones."
-	lbl_info_sel.modulate = Color(0.8, 0.85, 0.95)
-	lbl_info_sel.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lbl_info_sel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vbox_izq.add_child(lbl_info_sel)
-
 	lbl_offset_mapa_sel = Label.new()
 	lbl_offset_mapa_sel.modulate = Color(0.55, 0.88, 1.0)
 	lbl_offset_mapa_sel.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -550,6 +888,7 @@ func crear_interfaz_osu():
 		boton_offset.add_theme_font_size_override("font_size", 12)
 		boton_offset.pressed.connect(_ajustar_offset_mapa.bind(ajuste["valor"]))
 		botones_offset_mapa.append(boton_offset)
+		botones_selector_estaticos.append(boton_offset)
 		fila_offset_mapa.add_child(boton_offset)
 
 	var boton_reset_offset = Button.new()
@@ -557,6 +896,7 @@ func crear_interfaz_osu():
 	boton_reset_offset.custom_minimum_size.y = 32
 	boton_reset_offset.pressed.connect(_restablecer_offset_mapa)
 	botones_offset_mapa.append(boton_reset_offset)
+	botones_selector_estaticos.append(boton_reset_offset)
 	controles_offset_mapa.add_child(boton_reset_offset)
 	
 	var btn_importar = Button.new()
@@ -567,6 +907,7 @@ func crear_interfaz_osu():
 			cursor_osu.establecer_pausado(true)
 		dialogo_archivo.popup_centered()
 	)
+	botones_selector_estaticos.append(btn_importar)
 	vbox_izq.add_child(btn_importar)
 	
 	var btn_osu_web = Button.new()
@@ -576,6 +917,7 @@ func crear_interfaz_osu():
 		if ventana_osu != null:
 			ventana_osu.visible = true
 	)
+	botones_selector_estaticos.append(btn_osu_web)
 	vbox_izq.add_child(btn_osu_web)
 	
 	boton_jugar = Button.new()
@@ -583,6 +925,7 @@ func crear_interfaz_osu():
 	boton_jugar.custom_minimum_size = Vector2(0, 52)
 	boton_jugar.disabled = true
 	boton_jugar.pressed.connect(_on_jugar_presionado)
+	botones_selector_estaticos.append(boton_jugar)
 	vbox_izq.add_child(boton_jugar)
 
 	btn_mj_volver_selector = Button.new()
@@ -590,12 +933,38 @@ func crear_interfaz_osu():
 	btn_mj_volver_selector.custom_minimum_size = Vector2(0, 42)
 	btn_mj_volver_selector.visible = false
 	btn_mj_volver_selector.pressed.connect(_volver_a_sala_mj)
+	botones_selector_estaticos.append(btn_mj_volver_selector)
 	vbox_izq.add_child(btn_mj_volver_selector)
 	
+	var panel_derecho = VBoxContainer.new()
+	panel_derecho.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel_derecho.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	panel_derecho.add_theme_constant_override("separation", 10)
+	hbox.add_child(panel_derecho)
+
+	var encabezado_lista = HBoxContainer.new()
+	encabezado_lista.add_theme_constant_override("separation", 8)
+	panel_derecho.add_child(encabezado_lista)
+
+	var lbl_titulo_lista = Label.new()
+	lbl_titulo_lista.text = "BIBLIOTECA DE MAPAS"
+	lbl_titulo_lista.add_theme_font_size_override("font_size", 14)
+	lbl_titulo_lista.modulate = Color(0.86, 0.92, 1.0)
+	lbl_titulo_lista.name = "TituloBibliotecaMapas"
+	lbl_titulo_lista.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	encabezado_lista.add_child(lbl_titulo_lista)
+
+	lbl_conteo_mapas_sel = Label.new()
+	lbl_conteo_mapas_sel.text = "0 canciones"
+	lbl_conteo_mapas_sel.add_theme_font_size_override("font_size", 12)
+	lbl_conteo_mapas_sel.modulate = Color(0.65, 0.77, 0.92)
+	encabezado_lista.add_child(lbl_conteo_mapas_sel)
+
 	var scroll = ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	hbox.add_child(scroll)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	panel_derecho.add_child(scroll)
 	
 	lista_canciones_vbox = VBoxContainer.new()
 	lista_canciones_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -679,182 +1048,314 @@ func crear_interfaz_osu():
 
 func construir_menu_principal():
 	panel_menu_principal = Control.new()
+	panel_menu_principal.name = "MenuPrincipal"
 	panel_menu_principal.set_anchors_preset(Control.PRESET_FULL_RECT)
 	capa_ui.add_child(panel_menu_principal)
 	
 	var fondo_grad = ColorRect.new()
-	fondo_grad.color = Color(0.04, 0.05, 0.09, 0.55)
+	fondo_grad.color = Color(0.018, 0.025, 0.055, 0.78)
 	fondo_grad.set_anchors_preset(Control.PRESET_FULL_RECT)
+	fondo_grad.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel_menu_principal.add_child(fondo_grad)
-	
+
+	var margen = MarginContainer.new()
+	margen.set_anchors_preset(Control.PRESET_FULL_RECT)
+	margen.add_theme_constant_override("margin_left", 28)
+	margen.add_theme_constant_override("margin_right", 28)
+	margen.add_theme_constant_override("margin_top", 20)
+	margen.add_theme_constant_override("margin_bottom", 18)
+	panel_menu_principal.add_child(margen)
+
+	var columna = VBoxContainer.new()
+	columna.add_theme_constant_override("separation", 14)
+	margen.add_child(columna)
+
+	var barra_superior = PanelContainer.new()
+	barra_superior.custom_minimum_size.y = 56
+	barra_superior.add_theme_stylebox_override(
+		"panel",
+		crear_estilo_tarjeta(Color(0.035, 0.05, 0.085, 0.92), Color(0.3, 0.66, 0.9, 0.45))
+	)
+	columna.add_child(barra_superior)
+
+	var datos_superiores = HBoxContainer.new()
+	datos_superiores.add_theme_constant_override("separation", 12)
+	barra_superior.add_child(datos_superiores)
+
+	avatar_perfil_menu = TextureRect.new()
+	avatar_perfil_menu.custom_minimum_size = Vector2(42, 42)
+	avatar_perfil_menu.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	avatar_perfil_menu.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	avatar_perfil_menu.texture = _textura_avatar_activo()
+	datos_superiores.add_child(avatar_perfil_menu)
+
+	lbl_perfil_menu = Label.new()
+	lbl_perfil_menu.text = perfil_manager.nombre_activo()
+	lbl_perfil_menu.modulate = Color(0.9, 0.94, 1.0)
+	lbl_perfil_menu.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	lbl_perfil_menu.add_theme_font_size_override("font_size", 17)
+	datos_superiores.add_child(lbl_perfil_menu)
+
+	var separador_superior_izquierdo = Control.new()
+	separador_superior_izquierdo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	datos_superiores.add_child(separador_superior_izquierdo)
+
+	var reproductor_menu = HBoxContainer.new()
+	reproductor_menu.name = "ReproductorMusicaMenu"
+	reproductor_menu.add_theme_constant_override("separation", 4)
+	reproductor_menu.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	datos_superiores.add_child(reproductor_menu)
+
+	btn_cancion_anterior_menu = _crear_boton_reproductor_menu("‹", "Canción anterior")
+	btn_cancion_anterior_menu.name = "CancionAnterior"
+	btn_cancion_anterior_menu.pressed.connect(_cancion_anterior_menu)
+	reproductor_menu.add_child(btn_cancion_anterior_menu)
+
+	btn_cancion_play_menu = _crear_boton_reproductor_menu("Ⅱ", "Pausar canción")
+	btn_cancion_play_menu.name = "ReproducirPausar"
+	btn_cancion_play_menu.pressed.connect(_alternar_preview_menu)
+	reproductor_menu.add_child(btn_cancion_play_menu)
+
+	btn_cancion_siguiente_menu = _crear_boton_reproductor_menu("›", "Canción siguiente")
+	btn_cancion_siguiente_menu.name = "CancionSiguiente"
+	btn_cancion_siguiente_menu.pressed.connect(_cancion_siguiente_menu)
+	reproductor_menu.add_child(btn_cancion_siguiente_menu)
+
+	lbl_cancion_menu = Label.new()
+	lbl_cancion_menu.name = "CancionReproduciendose"
+	lbl_cancion_menu.custom_minimum_size.x = 220
+	lbl_cancion_menu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl_cancion_menu.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	lbl_cancion_menu.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	lbl_cancion_menu.add_theme_font_size_override("font_size", 14)
+	lbl_cancion_menu.modulate = Color(0.9, 0.94, 1.0)
+	reproductor_menu.add_child(lbl_cancion_menu)
+
+	var separador_superior_derecho = Control.new()
+	separador_superior_derecho.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	datos_superiores.add_child(separador_superior_derecho)
+
+	lbl_skin_menu = Label.new()
+	lbl_skin_menu.text = "SKIN  •  %s" % skin_manager.skin_activa
+	lbl_skin_menu.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl_skin_menu.modulate = Color(0.68, 0.82, 0.96)
+	lbl_skin_menu.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	datos_superiores.add_child(lbl_skin_menu)
+	_actualizar_reproductor_menu()
+
 	var centro = CenterContainer.new()
-	centro.set_anchors_preset(Control.PRESET_FULL_RECT)
-	panel_menu_principal.add_child(centro)
-	
-	var tarjeta_menu = PanelContainer.new()
-	tarjeta_menu.custom_minimum_size = Vector2(420, 0)
-	tarjeta_menu.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.07, 0.08, 0.13, 0.90), Color(0.35, 0.78, 1.0, 0.75)))
-	centro.add_child(tarjeta_menu)
-	
-	var margen_m = MarginContainer.new()
-	margen_m.add_theme_constant_override("margin_left", 28)
-	margen_m.add_theme_constant_override("margin_right", 28)
-	margen_m.add_theme_constant_override("margin_top", 26)
-	margen_m.add_theme_constant_override("margin_bottom", 26)
-	tarjeta_menu.add_child(margen_m)
-	
-	var vbox = VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 14)
-	margen_m.add_child(vbox)
-	
+	centro.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	columna.add_child(centro)
+
+	var contenido = HBoxContainer.new()
+	contenido.alignment = BoxContainer.ALIGNMENT_CENTER
+	contenido.add_theme_constant_override("separation", 28)
+	centro.add_child(contenido)
+
+	var panel_logo = PanelContainer.new()
+	panel_logo.name = "LogoBeatpulse"
+	panel_logo.custom_minimum_size = Vector2(284, 284)
+	var estilo_logo = StyleBoxFlat.new()
+	estilo_logo.bg_color = Color(0.82, 0.23, 0.57, 0.98)
+	estilo_logo.border_color = Color(0.96, 0.98, 1.0)
+	estilo_logo.set_border_width_all(6)
+	estilo_logo.set_corner_radius_all(160)
+	estilo_logo.set_content_margin_all(24)
+	estilo_logo.shadow_color = Color(0.62, 0.18, 0.48, 0.38)
+	estilo_logo.shadow_size = 18
+	panel_logo.add_theme_stylebox_override("panel", estilo_logo)
+	contenido.add_child(panel_logo)
+
+	var logo_contenido = VBoxContainer.new()
+	logo_contenido.alignment = BoxContainer.ALIGNMENT_CENTER
+	logo_contenido.add_theme_constant_override("separation", 6)
+	panel_logo.add_child(logo_contenido)
+
+	var simbolo_ritmo = Label.new()
+	simbolo_ritmo.text = "♫"
+	simbolo_ritmo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	simbolo_ritmo.add_theme_font_size_override("font_size", 38)
+	simbolo_ritmo.modulate = Color(1.0, 0.86, 0.96)
+	logo_contenido.add_child(simbolo_ritmo)
+
 	lbl_logo_titulo = Label.new()
 	lbl_logo_titulo.text = "BEATPULSE"
 	lbl_logo_titulo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl_logo_titulo.add_theme_font_size_override("font_size", 42)
-	lbl_logo_titulo.modulate = Color(0.45, 0.88, 1.0)
-	vbox.add_child(lbl_logo_titulo)
-	
-	var lbl_sub = Label.new()
-	lbl_sub.text = "Juego rítmico compatible con mapas (.osz) y skins (.osk) de osu!"
-	lbl_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lbl_sub.modulate = Color(0.8, 0.86, 0.95)
-	vbox.add_child(lbl_sub)
-	
-	var sep = HSeparator.new()
-	vbox.add_child(sep)
-	
+	lbl_logo_titulo.add_theme_font_size_override("font_size", 31)
+	lbl_logo_titulo.modulate = Color(0.8, 0.96, 1.0)
+	logo_contenido.add_child(lbl_logo_titulo)
+
+	var lbl_logo_sub = Label.new()
+	lbl_logo_sub.text = "RHYTHM GAME"
+	lbl_logo_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_logo_sub.add_theme_font_size_override("font_size", 12)
+	lbl_logo_sub.modulate = Color(1.0, 0.87, 0.96)
+	logo_contenido.add_child(lbl_logo_sub)
+
+	var menu_acciones = VBoxContainer.new()
+	menu_acciones.custom_minimum_size.x = 410
+	menu_acciones.add_theme_constant_override("separation", 8)
+	contenido.add_child(menu_acciones)
+
+	var lbl_elige_modo = Label.new()
+	lbl_elige_modo.text = "ELIGE TU MODO"
+	lbl_elige_modo.add_theme_font_size_override("font_size", 13)
+	lbl_elige_modo.modulate = Color(0.68, 0.82, 0.96)
+	menu_acciones.add_child(lbl_elige_modo)
+
 	var btn_jugar_menu = Button.new()
-	btn_jugar_menu.text = "▶   Jugar"
-	btn_jugar_menu.custom_minimum_size = Vector2(0, 52)
-	btn_jugar_menu.add_theme_font_size_override("font_size", 20)
+	btn_jugar_menu.text = "▶   Jugar solo"
+	btn_jugar_menu.custom_minimum_size = Vector2(0, 58)
 	btn_jugar_menu.pressed.connect(mostrar_selector_canciones)
-	vbox.add_child(btn_jugar_menu)
-	
-	var btn_opciones_menu = Button.new()
-	btn_opciones_menu.text = "⚙   Opciones Gráficas y Skins"
-	btn_opciones_menu.custom_minimum_size = Vector2(0, 46)
-	btn_opciones_menu.pressed.connect(mostrar_opciones)
-	vbox.add_child(btn_opciones_menu)
-	
+	_estilizar_boton_menu(btn_jugar_menu, Color(0.42, 0.27, 0.76, 0.98), 20)
+	menu_acciones.add_child(btn_jugar_menu)
+
+	var btn_mj_menu = Button.new()
+	btn_mj_menu.text = "⇄   Multijugador"
+	btn_mj_menu.custom_minimum_size = Vector2(0, 48)
+	btn_mj_menu.pressed.connect(mostrar_multijugador)
+	_estilizar_boton_menu(btn_mj_menu, Color(0.3, 0.25, 0.61, 0.96))
+	menu_acciones.add_child(btn_mj_menu)
+
 	var btn_descargar_menu = Button.new()
-	btn_descargar_menu.text = "⬇   Descargar Mapas Online"
-	btn_descargar_menu.custom_minimum_size = Vector2(0, 46)
+	btn_descargar_menu.text = "↓   Descargar mapas"
+	btn_descargar_menu.custom_minimum_size = Vector2(0, 48)
 	btn_descargar_menu.pressed.connect(func():
 		if ventana_osu != null:
 			ventana_osu.visible = true
 	)
-	vbox.add_child(btn_descargar_menu)
-	
+	_estilizar_boton_menu(btn_descargar_menu, Color(0.21, 0.32, 0.55, 0.96))
+	menu_acciones.add_child(btn_descargar_menu)
+
 	var btn_ranking_menu = Button.new()
-	btn_ranking_menu.text = "★   Ranking Local y Estadísticas"
-	btn_ranking_menu.custom_minimum_size = Vector2(0, 46)
+	btn_ranking_menu.text = "★   Ranking y estadísticas"
+	btn_ranking_menu.custom_minimum_size = Vector2(0, 48)
 	btn_ranking_menu.pressed.connect(func(): mostrar_ranking(true))
-	vbox.add_child(btn_ranking_menu)
-	
-	var btn_mj_menu = Button.new()
-	btn_mj_menu.text = "👥   Multijugador"
-	btn_mj_menu.custom_minimum_size = Vector2(0, 46)
-	btn_mj_menu.pressed.connect(mostrar_multijugador)
-	vbox.add_child(btn_mj_menu)
-	
+	_estilizar_boton_menu(btn_ranking_menu, Color(0.16, 0.29, 0.48, 0.96))
+	menu_acciones.add_child(btn_ranking_menu)
+
+	var fila_utilidades = HBoxContainer.new()
+	fila_utilidades.add_theme_constant_override("separation", 8)
+	menu_acciones.add_child(fila_utilidades)
+
 	var btn_perfiles_menu = Button.new()
-	btn_perfiles_menu.text = "👤   Perfiles"
-	btn_perfiles_menu.custom_minimum_size = Vector2(0, 46)
+	btn_perfiles_menu.text = "Perfiles"
+	btn_perfiles_menu.custom_minimum_size.y = 42
+	btn_perfiles_menu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_perfiles_menu.pressed.connect(mostrar_perfiles)
-	vbox.add_child(btn_perfiles_menu)
-	
+	_estilizar_boton_menu(btn_perfiles_menu, Color(0.12, 0.21, 0.36, 0.96), 14)
+	fila_utilidades.add_child(btn_perfiles_menu)
+
+	var btn_opciones_menu = Button.new()
+	btn_opciones_menu.text = "Opciones"
+	btn_opciones_menu.custom_minimum_size.y = 42
+	btn_opciones_menu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_opciones_menu.pressed.connect(mostrar_opciones)
+	_estilizar_boton_menu(btn_opciones_menu, Color(0.12, 0.21, 0.36, 0.96), 14)
+	fila_utilidades.add_child(btn_opciones_menu)
+
 	if not OS.has_feature("web") and not es_movil():
 		var btn_salir = Button.new()
 		btn_salir.text = "Salir"
-		btn_salir.custom_minimum_size = Vector2(0, 40)
+		btn_salir.custom_minimum_size.y = 42
+		btn_salir.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		btn_salir.pressed.connect(func(): get_tree().quit())
-		vbox.add_child(btn_salir)
-		
-	lbl_skin_menu = Label.new()
-	lbl_skin_menu.text = "Skin activa: Default"
-	lbl_skin_menu.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl_skin_menu.modulate = Color(0.65, 0.75, 0.90)
-	vbox.add_child(lbl_skin_menu)
-	
-	var fila_perfil_menu = HBoxContainer.new()
-	fila_perfil_menu.alignment = BoxContainer.ALIGNMENT_CENTER
-	fila_perfil_menu.add_theme_constant_override("separation", 8)
-	vbox.add_child(fila_perfil_menu)
-	
-	avatar_perfil_menu = TextureRect.new()
-	avatar_perfil_menu.custom_minimum_size = Vector2(28, 28)
-	avatar_perfil_menu.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	avatar_perfil_menu.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	avatar_perfil_menu.texture = _textura_avatar_activo()
-	fila_perfil_menu.add_child(avatar_perfil_menu)
-	
-	lbl_perfil_menu = Label.new()
-	lbl_perfil_menu.text = "Perfil: %s" % perfil_manager.nombre_activo()
-	lbl_perfil_menu.modulate = Color(0.75, 0.85, 1.0)
-	fila_perfil_menu.add_child(lbl_perfil_menu)
+		_estilizar_boton_menu(btn_salir, Color(0.16, 0.17, 0.25, 0.96), 14)
+		fila_utilidades.add_child(btn_salir)
+
+	var pie_menu = Label.new()
+	pie_menu.text = "Mapas .osz  •  Skins .osk  •  El ritmo lo eliges tú"
+	pie_menu.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	pie_menu.add_theme_font_size_override("font_size", 12)
+	pie_menu.modulate = Color(0.67, 0.76, 0.89)
+	columna.add_child(pie_menu)
 
 func construir_panel_opciones():
 	panel_opciones = Control.new()
+	panel_opciones.name = "PantallaConfiguracion"
 	panel_opciones.set_anchors_preset(Control.PRESET_FULL_RECT)
 	panel_opciones.visible = false
 	capa_ui.add_child(panel_opciones)
 	
 	var fondo_osc = ColorRect.new()
-	fondo_osc.color = Color(0.0, 0.0, 0.0, 0.72)
+	fondo_osc.color = Color(0.012, 0.02, 0.045, 0.96)
 	fondo_osc.set_anchors_preset(Control.PRESET_FULL_RECT)
+	fondo_osc.mouse_filter = Control.MOUSE_FILTER_STOP
 	panel_opciones.add_child(fondo_osc)
-	
-	var centro = CenterContainer.new()
-	centro.set_anchors_preset(Control.PRESET_FULL_RECT)
-	panel_opciones.add_child(centro)
-	
+
 	var panel = PanelContainer.new()
-	panel.custom_minimum_size = Vector2(560, 480)
-	panel.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.08, 0.09, 0.14, 0.95), Color(0.35, 0.78, 1.0, 0.7)))
-	centro.add_child(panel)
+	panel.name = "PanelOpcionesCompleto"
+	panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel.offset_left = 24
+	panel.offset_top = 22
+	panel.offset_right = -24
+	panel.offset_bottom = -22
+	panel.add_theme_stylebox_override(
+		"panel",
+		crear_estilo_tarjeta(Color(0.035, 0.05, 0.085, 0.99), Color(0.27, 0.59, 0.79, 0.72))
+	)
+	panel_opciones.add_child(panel)
 	
 	var margen = MarginContainer.new()
-	margen.add_theme_constant_override("margin_left", 22)
-	margen.add_theme_constant_override("margin_right", 22)
-	margen.add_theme_constant_override("margin_top", 18)
-	margen.add_theme_constant_override("margin_bottom", 18)
+	margen.add_theme_constant_override("margin_left", 24)
+	margen.add_theme_constant_override("margin_right", 24)
+	margen.add_theme_constant_override("margin_top", 20)
+	margen.add_theme_constant_override("margin_bottom", 20)
 	panel.add_child(margen)
 	
 	var vbox_root = VBoxContainer.new()
-	vbox_root.add_theme_constant_override("separation", 12)
+	vbox_root.add_theme_constant_override("separation", 8)
 	margen.add_child(vbox_root)
 	
 	var barra_sup = HBoxContainer.new()
+	barra_sup.add_theme_constant_override("separation", 14)
 	vbox_root.add_child(barra_sup)
 	
 	var titulo = Label.new()
-	titulo.text = "Opciones Gráficas y Skins de osu!"
-	titulo.add_theme_font_size_override("font_size", 22)
+	titulo.text = "Configuración"
+	titulo.add_theme_font_size_override("font_size", 28)
+	titulo.modulate = Color(0.93, 0.96, 1.0)
 	titulo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	barra_sup.add_child(titulo)
 	
 	var btn_cerrar = Button.new()
-	btn_cerrar.text = "Cerrar (Esc)"
+	btn_cerrar.text = "Cerrar  •  Esc"
+	btn_cerrar.custom_minimum_size = Vector2(140, 42)
+	_estilizar_boton_menu(btn_cerrar, Color(0.18, 0.25, 0.37, 0.98), 14)
 	btn_cerrar.pressed.connect(func():
 		_cancelar_captura_tecla()
 		panel_opciones.visible = false
 	)
 	barra_sup.add_child(btn_cerrar)
+
+	var subtitulo = Label.new()
+	subtitulo.text = "PERSONALIZA CONTROLES, APARIENCIA, PANTALLA Y AUDIO"
+	subtitulo.add_theme_font_size_override("font_size", 11)
+	subtitulo.modulate = Color(0.55, 0.72, 0.88)
+	vbox_root.add_child(subtitulo)
 	
+	var cuerpo_opciones = HBoxContainer.new()
+	cuerpo_opciones.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	cuerpo_opciones.add_theme_constant_override("separation", 16)
+	vbox_root.add_child(cuerpo_opciones)
+
 	var scroll = ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vbox_root.add_child(scroll)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	cuerpo_opciones.add_child(scroll)
 	
 	var lista = VBoxContainer.new()
 	lista.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lista.add_theme_constant_override("separation", 12)
+	lista.add_theme_constant_override("separation", 14)
 	scroll.add_child(lista)
+	var secciones_opciones: Array[Label] = []
 
 	var lbl_sec_controles = Label.new()
 	lbl_sec_controles.text = "Controles"
 	lbl_sec_controles.modulate = Color(0.45, 0.88, 1.0)
 	lista.add_child(lbl_sec_controles)
+	secciones_opciones.append(lbl_sec_controles)
 	btn_tecla_juego_1 = _crear_fila_tecla(lista, "Tecla 1", skin_manager.tecla_juego_1, 0)
 	btn_tecla_juego_2 = _crear_fila_tecla(lista, "Tecla 2", skin_manager.tecla_juego_2, 1)
 	lbl_estado_teclas = Label.new()
@@ -868,6 +1369,7 @@ func construir_panel_opciones():
 	lbl_sec_skin.text = "Skin (Compatible con .osk de osu!)"
 	lbl_sec_skin.modulate = Color(0.45, 0.88, 1.0)
 	lista.add_child(lbl_sec_skin)
+	secciones_opciones.append(lbl_sec_skin)
 	
 	var fila_skin = HBoxContainer.new()
 	fila_skin.add_theme_constant_override("separation", 10)
@@ -899,6 +1401,7 @@ func construir_panel_opciones():
 	lbl_sec_cur.text = "Cursor"
 	lbl_sec_cur.modulate = Color(0.45, 0.88, 1.0)
 	lista.add_child(lbl_sec_cur)
+	secciones_opciones.append(lbl_sec_cur)
 	
 	_agregar_slider_opcion(lista, "Tamaño del cursor", 0.5, 2.0, 0.05, skin_manager.tamano_cursor, func(v: float): return "%.2fx" % v, func(v: float):
 		skin_manager.tamano_cursor = v
@@ -923,6 +1426,7 @@ func construir_panel_opciones():
 	lbl_sec_juego.text = "Jugabilidad"
 	lbl_sec_juego.modulate = Color(0.45, 0.88, 1.0)
 	lista.add_child(lbl_sec_juego)
+	secciones_opciones.append(lbl_sec_juego)
 	_agregar_toggle_opcion(lista, "Permitir saltar intros largas (Espacio)", skin_manager.permitir_skip_intro, func(on: bool):
 		skin_manager.permitir_skip_intro = on
 		skin_manager.guardar_config()
@@ -937,6 +1441,7 @@ func construir_panel_opciones():
 	lbl_sec_graf.text = "Gráficos"
 	lbl_sec_graf.modulate = Color(0.45, 0.88, 1.0)
 	lista.add_child(lbl_sec_graf)
+	secciones_opciones.append(lbl_sec_graf)
 	
 	_agregar_slider_opcion(lista, "Oscurecer fondo", 0.0, 1.0, 0.02, skin_manager.opacidad_fondo, func(v: float): return "%d%%" % int(round(v * 100.0)), func(v: float):
 		skin_manager.opacidad_fondo = v
@@ -950,6 +1455,30 @@ func construir_panel_opciones():
 		skin_manager.mostrar_fps = on
 		skin_manager.guardar_config()
 	)
+	var fila_fps = HBoxContainer.new()
+	fila_fps.add_theme_constant_override("separation", 12)
+	lista.add_child(fila_fps)
+	var lbl_fps_modo = Label.new()
+	lbl_fps_modo.text = "Límite de FPS"
+	lbl_fps_modo.custom_minimum_size = Vector2(190, 0)
+	lbl_fps_modo.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	fila_fps.add_child(lbl_fps_modo)
+	selector_fps = OptionButton.new()
+	selector_fps.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	selector_fps.item_selected.connect(func(indice: int):
+		var modo: Variant = selector_fps.get_item_metadata(indice)
+		if not modo is String:
+			push_error("La opción de FPS no contiene un modo válido")
+			return
+		skin_manager.establecer_modo_fps(modo)
+	)
+	fila_fps.add_child(selector_fps)
+	_refrescar_selector_fps()
+	var lbl_fps_ayuda = Label.new()
+	lbl_fps_ayuda.text = "VSync sincroniza con el monitor y suele dar mejor cadencia. Ilimitados puede saturar recursos; los demás valores fijan un máximo."
+	lbl_fps_ayuda.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_fps_ayuda.modulate = Color(0.65, 0.72, 0.84)
+	lista.add_child(lbl_fps_ayuda)
 	_agregar_toggle_opcion(lista, "Reproducir videos de los mapas", skin_manager.mostrar_videos, func(on: bool):
 		skin_manager.mostrar_videos = on
 		skin_manager.guardar_config()
@@ -960,6 +1489,30 @@ func construir_panel_opciones():
 			cargar_fondo_desde_osz(m["ruta"], m["dificultades"][indice_dif_sel]["archivo"])
 	)
 	if not OS.has_feature("web") and not OS.has_feature("android") and not OS.has_feature("ios"):
+		var fila_resolucion = HBoxContainer.new()
+		fila_resolucion.add_theme_constant_override("separation", 12)
+		lista.add_child(fila_resolucion)
+		var lbl_resolucion = Label.new()
+		lbl_resolucion.text = "Resolución de ventana"
+		lbl_resolucion.custom_minimum_size = Vector2(190, 0)
+		lbl_resolucion.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		fila_resolucion.add_child(lbl_resolucion)
+		selector_resolucion = OptionButton.new()
+		selector_resolucion.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		selector_resolucion.item_selected.connect(func(indice: int):
+			var resolucion: Variant = selector_resolucion.get_item_metadata(indice)
+			if not resolucion is Vector2i:
+				push_error("La opción de resolución no contiene un tamaño válido")
+				return
+			skin_manager.resolucion_ventana = resolucion
+			skin_manager.guardar_config()
+		)
+		fila_resolucion.add_child(selector_resolucion)
+		_refrescar_selector_resoluciones()
+		var lbl_resolucion_ayuda = Label.new()
+		lbl_resolucion_ayuda.text = "En pantalla completa se usa la resolución del monitor."
+		lbl_resolucion_ayuda.modulate = Color(0.65, 0.72, 0.84)
+		lista.add_child(lbl_resolucion_ayuda)
 		_agregar_toggle_opcion(lista, "Pantalla completa", skin_manager.pantalla_completa, func(on: bool):
 			skin_manager.pantalla_completa = on
 			skin_manager.guardar_config()
@@ -972,6 +1525,7 @@ func construir_panel_opciones():
 	lbl_sec_aud.text = "Audio"
 	lbl_sec_aud.modulate = Color(0.45, 0.88, 1.0)
 	lista.add_child(lbl_sec_aud)
+	secciones_opciones.append(lbl_sec_aud)
 	
 	_agregar_slider_opcion(lista, "Volumen de música", 0.0, 1.0, 0.02, skin_manager.volumen_musica, func(v: float): return "%d%%" % int(round(v * 100.0)), func(v: float):
 		skin_manager.volumen_musica = v
@@ -991,6 +1545,57 @@ func construir_panel_opciones():
 	lbl_offset_ayuda.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl_offset_ayuda.modulate = Color(0.65, 0.72, 0.84)
 	lista.add_child(lbl_offset_ayuda)
+
+	var lateral = PanelContainer.new()
+	lateral.custom_minimum_size.x = 195
+	lateral.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	lateral.add_theme_stylebox_override(
+		"panel",
+		crear_estilo_tarjeta(Color(0.055, 0.075, 0.12, 0.96), Color(0.2, 0.45, 0.63, 0.5))
+	)
+	cuerpo_opciones.add_child(lateral)
+	cuerpo_opciones.move_child(lateral, 0)
+
+	var contenido_lateral = VBoxContainer.new()
+	contenido_lateral.add_theme_constant_override("separation", 10)
+	lateral.add_child(contenido_lateral)
+
+	var marca_lateral = Label.new()
+	marca_lateral.text = "BEATPULSE"
+	marca_lateral.add_theme_font_size_override("font_size", 19)
+	marca_lateral.modulate = Color(0.48, 0.88, 1.0)
+	contenido_lateral.add_child(marca_lateral)
+
+	var lbl_indicacion_lateral = Label.new()
+	lbl_indicacion_lateral.text = "PREFERENCIAS"
+	lbl_indicacion_lateral.add_theme_font_size_override("font_size", 11)
+	lbl_indicacion_lateral.modulate = Color(0.62, 0.72, 0.87)
+	contenido_lateral.add_child(lbl_indicacion_lateral)
+	contenido_lateral.add_child(HSeparator.new())
+
+	var nombres_secciones = ["Controles", "Skin", "Cursor", "Jugabilidad", "Gráficos", "Audio"]
+	for i in range(secciones_opciones.size()):
+		var boton_seccion = Button.new()
+		boton_seccion.text = nombres_secciones[i]
+		boton_seccion.custom_minimum_size.y = 40
+		boton_seccion.pressed.connect(scroll.ensure_control_visible.bind(secciones_opciones[i]))
+		_estilizar_boton_menu(boton_seccion, Color(0.11, 0.16, 0.25, 0.9), 14)
+		contenido_lateral.add_child(boton_seccion)
+
+	var espacio_lateral = Control.new()
+	espacio_lateral.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	contenido_lateral.add_child(espacio_lateral)
+
+	var lbl_guardado = Label.new()
+	lbl_guardado.text = "Los cambios se guardan automáticamente."
+	lbl_guardado.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_guardado.add_theme_font_size_override("font_size", 12)
+	lbl_guardado.modulate = Color(0.65, 0.76, 0.88)
+	contenido_lateral.add_child(lbl_guardado)
+
+	var separador_lateral = VSeparator.new()
+	cuerpo_opciones.add_child(separador_lateral)
+	cuerpo_opciones.move_child(separador_lateral, 1)
 
 func _crear_fila_tecla(padre: VBoxContainer, etiqueta: String, tecla: int, indice: int) -> Button:
 	var fila = HBoxContainer.new()
@@ -1107,6 +1712,7 @@ func mostrar_menu_principal():
 	_seleccionando_mapa_mj = false
 	if btn_mj_volver_selector != null:
 		btn_mj_volver_selector.visible = false
+	_actualizar_reproductor_menu()
 
 func mostrar_selector_canciones():
 	panel_menu_principal.visible = false
@@ -1152,7 +1758,43 @@ func _volver_a_sala_mj():
 
 func mostrar_opciones():
 	_refrescar_selector_skins()
+	_refrescar_selector_resoluciones()
+	_refrescar_selector_fps()
 	panel_opciones.visible = true
+
+func _refrescar_selector_fps():
+	if selector_fps == null or skin_manager == null:
+		return
+	selector_fps.clear()
+	var opciones = [
+		{"texto": "VSync (recomendado)", "modo": "vsync"},
+		{"texto": "Ilimitados", "modo": "unlimited"},
+		{"texto": "30 FPS", "modo": "30"},
+		{"texto": "60 FPS", "modo": "60"},
+		{"texto": "90 FPS", "modo": "90"},
+		{"texto": "120 FPS", "modo": "120"},
+		{"texto": "144 FPS", "modo": "144"},
+		{"texto": "165 FPS", "modo": "165"},
+		{"texto": "240 FPS", "modo": "240"},
+		{"texto": "360 FPS", "modo": "360"}
+	]
+	for opcion in opciones:
+		selector_fps.add_item(opcion["texto"])
+		var indice = selector_fps.item_count - 1
+		selector_fps.set_item_metadata(indice, opcion["modo"])
+		if opcion["modo"] == skin_manager.modo_fps:
+			selector_fps.select(indice)
+
+func _refrescar_selector_resoluciones():
+	if selector_resolucion == null or skin_manager == null:
+		return
+	selector_resolucion.clear()
+	for resolucion in skin_manager.obtener_resoluciones_ventana():
+		selector_resolucion.add_item("%d x %d" % [resolucion.x, resolucion.y])
+		var indice = selector_resolucion.item_count - 1
+		selector_resolucion.set_item_metadata(indice, resolucion)
+		if resolucion == skin_manager.resolucion_ventana:
+			selector_resolucion.select(indice)
 
 # --- PEGA LA PARTE 2 DE juego.gd DEBAJO DE ESTA LÍNEA ---
 func importar_paquetes_osz(rutas: PackedStringArray):
@@ -1186,19 +1828,31 @@ func escanear_biblioteca(seleccionar_ruta: String = ""):
 	
 	if biblioteca_mapas.is_empty():
 		indice_mapa_sel = -1
+		preview_menu_pausado = false
+		$AudioStreamPlayer.stop()
+		$AudioStreamPlayer.stream = null
+		ruta_audio_preview = ""
+		lbl_titulo_sel.text = "Sin mapas aún"
+		lbl_info_sel.text = "Importa un paquete .osz o descarga mapas para empezar."
+		_actualizar_resumen_mejor_dificultad({}, {})
 		construir_lista_visual()
+		_actualizar_reproductor_menu()
 		return
 		
-	var nuevo_idx = 0
+	var nuevo_idx = _elegir_indice_mapa_inicial(seleccionar_ruta)
+	seleccionar_cancion(nuevo_idx, 0)
+
+func _elegir_indice_mapa_inicial(seleccionar_ruta: String = "") -> int:
+	if biblioteca_mapas.is_empty():
+		return -1
 	if seleccionar_ruta != "":
 		for i in range(biblioteca_mapas.size()):
 			if biblioteca_mapas[i]["ruta"] == seleccionar_ruta:
-				nuevo_idx = i
-				break
-	elif indice_mapa_sel >= 0 and indice_mapa_sel < biblioteca_mapas.size():
-		nuevo_idx = indice_mapa_sel
-		
-	seleccionar_cancion(nuevo_idx, 0)
+				return i
+		return 0
+	if indice_mapa_sel >= 0 and indice_mapa_sel < biblioteca_mapas.size():
+		return indice_mapa_sel
+	return randi_range(0, biblioteca_mapas.size() - 1)
 
 func leer_metadatos_osz(ruta: String):
 	var zip = ZIPReader.new()
@@ -1283,45 +1937,209 @@ func leer_metadatos_osz(ruta: String):
 	}
 
 func construir_lista_visual():
+	if lista_canciones_vbox == null:
+		return
 	for hijo in lista_canciones_vbox.get_children():
 		hijo.queue_free()
+
+	var total_dificultades = 0
+	for mapa in biblioteca_mapas:
+		total_dificultades += mapa.get("dificultades", []).size()
+	if lbl_conteo_mapas_sel != null:
+		var texto_canciones = "1 canción" if biblioteca_mapas.size() == 1 else "%d canciones" % biblioteca_mapas.size()
+		var texto_dificultades = "1 dificultad" if total_dificultades == 1 else "%d dificultades" % total_dificultades
+		lbl_conteo_mapas_sel.text = "%s  ·  %s" % [texto_canciones, texto_dificultades]
 		
 	for i in range(biblioteca_mapas.size()):
 		var mapa = biblioteca_mapas[i]
 		var seleccionado = (i == indice_mapa_sel)
 		
 		var tarjeta = PanelContainer.new()
-		var col_bg = Color(0.16, 0.25, 0.42, 0.92) if seleccionado else Color(0.09, 0.10, 0.14, 0.82)
-		var col_bd = Color(0.35, 0.78, 1.0, 0.95) if seleccionado else Color(1, 1, 1, 0.15)
-		tarjeta.add_theme_stylebox_override("panel", crear_estilo_tarjeta(col_bg, col_bd))
+		var color_borde = Color(
+			color_acento_selector.r,
+			color_acento_selector.g,
+			color_acento_selector.b,
+			0.92 if seleccionado else 0.2
+		)
+		var estilo_tarjeta = StyleBoxFlat.new()
+		estilo_tarjeta.bg_color = Color(
+			0.025 + color_acento_selector.r * 0.12,
+			0.03 + color_acento_selector.g * 0.12,
+			0.05 + color_acento_selector.b * 0.12,
+			0.96 if seleccionado else 0.86
+		) if seleccionado else Color(0.025, 0.04, 0.07, 0.86)
+		estilo_tarjeta.border_color = color_borde
+		estilo_tarjeta.set_border_width_all(1)
+		estilo_tarjeta.border_width_left = 4 if seleccionado else 1
+		estilo_tarjeta.set_corner_radius_all(9)
+		estilo_tarjeta.set_content_margin_all(8)
+		estilo_tarjeta.shadow_color = Color(0.0, 0.0, 0.0, 0.24)
+		estilo_tarjeta.shadow_size = 5 if seleccionado else 2
+		tarjeta.add_theme_stylebox_override("panel", estilo_tarjeta)
 		lista_canciones_vbox.add_child(tarjeta)
 		
 		var vbox_card = VBoxContainer.new()
-		vbox_card.add_theme_constant_override("separation", 8)
+		vbox_card.add_theme_constant_override("separation", 6)
 		tarjeta.add_child(vbox_card)
 		
 		var btn_song = Button.new()
+		btn_song.name = "CancionMapa_%d" % i
 		btn_song.flat = true
 		btn_song.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn_song.text = "%s\n%s  //  Mapeado por %s" % [mapa["titulo"], mapa["artista"], mapa["creador"]]
+		btn_song.text = "%s\n%s  ·  Mapeado por %s" % [mapa["titulo"], mapa["artista"], mapa["creador"]]
+		btn_song.custom_minimum_size.y = 54
+		btn_song.add_theme_font_size_override("font_size", 16)
+		btn_song.add_theme_color_override(
+			"font_color",
+			color_texto_activo_selector if seleccionado else color_texto_inactivo_selector
+		)
+		btn_song.add_theme_color_override("font_hover_color", color_texto_activo_selector)
 		btn_song.pressed.connect(seleccionar_cancion.bind(i, 0))
 		vbox_card.add_child(btn_song)
 		
 		if seleccionado:
 			var box_difs = VBoxContainer.new()
-			box_difs.add_theme_constant_override("separation", 6)
+			box_difs.add_theme_constant_override("separation", 5)
 			vbox_card.add_child(box_difs)
 			
 			for j in range(mapa["dificultades"].size()):
 				var d = mapa["dificultades"][j]
+				var fila_dificultad = HBoxContainer.new()
+				fila_dificultad.name = "FilaDificultad_%d" % j
+				fila_dificultad.add_theme_constant_override("separation", 8)
+				box_difs.add_child(fila_dificultad)
+
 				var btn_dif = Button.new()
 				var marca = "▶ " if j == indice_dif_sel else "    "
-				btn_dif.text = "%s[%s]   -   %d objetos  (CS %.1f | AR %.1f)" % [marca, d["version"], d["notas"], d["cs"], d["ar"]]
+				btn_dif.name = "Dificultad_%d_%d" % [i, j]
+				btn_dif.text = "%s%s\n%d objetos   ·   CS %.1f   ·   AR %.1f" % [
+					marca, d["version"], d["notas"], d["cs"], d["ar"]
+				]
 				btn_dif.alignment = HORIZONTAL_ALIGNMENT_LEFT
-				if j == indice_dif_sel:
-					btn_dif.modulate = Color(0.55, 0.92, 1.0)
+				btn_dif.custom_minimum_size = Vector2(0, 58)
+				btn_dif.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				btn_dif.add_theme_font_size_override("font_size", 14)
+				btn_dif.add_theme_color_override(
+					"font_color",
+					color_texto_activo_selector if j == indice_dif_sel else color_texto_inactivo_selector
+				)
+				btn_dif.add_theme_color_override("font_hover_color", color_texto_activo_selector)
+				var color_fila = Color(
+					0.045 + color_acento_selector.r * 0.16,
+					0.05 + color_acento_selector.g * 0.16,
+					0.07 + color_acento_selector.b * 0.16,
+					0.97
+				) if j == indice_dif_sel else Color(0.035, 0.055, 0.085, 0.94)
+				var color_borde_dif = Color(
+					color_acento_selector.r,
+					color_acento_selector.g,
+					color_acento_selector.b,
+					0.68 if j == indice_dif_sel else 0.18
+				)
+				var normal_dif = crear_estilo_tarjeta(color_fila, color_borde_dif)
+				var hover_dif = normal_dif.duplicate()
+				hover_dif.bg_color = color_fila.lightened(0.12)
+				btn_dif.add_theme_stylebox_override("normal", normal_dif)
+				btn_dif.add_theme_stylebox_override("hover", hover_dif)
+				btn_dif.add_theme_stylebox_override("pressed", hover_dif)
+				btn_dif.add_theme_stylebox_override("focus", hover_dif)
 				btn_dif.pressed.connect(_on_clic_dificultad.bind(i, j))
-				box_difs.add_child(btn_dif)
+				fila_dificultad.add_child(btn_dif)
+
+				var rango = _obtener_rango_mejor_dificultad(mapa, d)
+				var color_rango = RankingMgr.color_rango(rango) if rango != "" else Color(0.42, 0.5, 0.62)
+				var placa_rango = PanelContainer.new()
+				placa_rango.name = "RangoDificultad_%d" % j
+				placa_rango.custom_minimum_size = Vector2(52, 48)
+				placa_rango.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+				var estilo_rango = StyleBoxFlat.new()
+				estilo_rango.bg_color = Color(color_rango.r, color_rango.g, color_rango.b, 0.16)
+				estilo_rango.border_color = Color(color_rango.r, color_rango.g, color_rango.b, 0.72)
+				estilo_rango.set_border_width_all(1)
+				estilo_rango.set_corner_radius_all(8)
+				estilo_rango.set_content_margin_all(4)
+				placa_rango.add_theme_stylebox_override("panel", estilo_rango)
+				fila_dificultad.add_child(placa_rango)
+
+				var centro_rango = CenterContainer.new()
+				centro_rango.name = "ContenidoRangoDificultad"
+				centro_rango.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				centro_rango.size_flags_vertical = Control.SIZE_EXPAND_FILL
+				placa_rango.add_child(centro_rango)
+
+				var lbl_rango_dificultad = Label.new()
+				lbl_rango_dificultad.name = "TextoRangoDificultad"
+				lbl_rango_dificultad.text = rango if rango != "" else "—"
+				lbl_rango_dificultad.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+				lbl_rango_dificultad.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+				lbl_rango_dificultad.add_theme_font_size_override("font_size", 17)
+				lbl_rango_dificultad.modulate = color_rango
+				centro_rango.add_child(lbl_rango_dificultad)
+				var clave_textura_rango = {
+					"SS": "ranking-x",
+					"S": "ranking-s",
+					"A": "ranking-a",
+					"B": "ranking-b",
+					"C": "ranking-c",
+					"D": "ranking-d"
+				}.get(rango, "")
+				var textura_rango = _obtener_textura_skin(clave_textura_rango) if clave_textura_rango != "" else null
+				if textura_rango != null:
+					var imagen_rango = TextureRect.new()
+					imagen_rango.name = "ImagenRangoDificultad"
+					imagen_rango.texture = textura_rango
+					imagen_rango.expand_mode = TextureRect.EXPAND_FIT_WIDTH_PROPORTIONAL
+					imagen_rango.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+					imagen_rango.custom_minimum_size = Vector2(36, 36)
+					imagen_rango.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+					lbl_rango_dificultad.visible = false
+					centro_rango.add_child(imagen_rango)
+				placa_rango.tooltip_text = "Mejor rango: %s" % rango if rango != "" else "Aún sin récord"
+
+func _obtener_mejor_resultado_dificultad(mapa: Dictionary, dificultad: Dictionary) -> Dictionary:
+	if ranking_manager == null:
+		return {}
+	var entradas: Array = ranking_manager.obtener_ranking_mapa(
+		str(mapa.get("titulo", "")),
+		str(mapa.get("artista", "")),
+		str(dificultad.get("version", ""))
+	)
+	if entradas.is_empty() or typeof(entradas[0]) != TYPE_DICTIONARY:
+		return {}
+	return entradas[0]
+
+func _obtener_rango_mejor_dificultad(mapa: Dictionary, dificultad: Dictionary) -> String:
+	var mejor = _obtener_mejor_resultado_dificultad(mapa, dificultad)
+	if mejor.is_empty():
+		return ""
+	var rango = str(mejor.get("rango", ""))
+	if ["SS", "S", "A", "B", "C", "D"].has(rango):
+		return rango
+	return RankingMgr.calcular_rango(
+		int(mejor.get("c300", 0)),
+		int(mejor.get("c100", 0)),
+		int(mejor.get("c50", 0)),
+		int(mejor.get("cmiss", 0))
+	)
+
+func _actualizar_resumen_mejor_dificultad(mapa: Dictionary, dificultad: Dictionary):
+	if lbl_rango_personal_sel == null:
+		return
+	var mejor = _obtener_mejor_resultado_dificultad(mapa, dificultad)
+	if mejor.is_empty():
+		lbl_rango_personal_sel.text = "—"
+		lbl_rango_personal_sel.modulate = Color(0.52, 0.61, 0.73)
+		lbl_score_personal_sel.text = "Sin partidas aún"
+		lbl_precision_personal_sel.text = "Juega esta dificultad para guardar tu rango"
+		return
+	var rango = _obtener_rango_mejor_dificultad(mapa, dificultad)
+	lbl_rango_personal_sel.text = rango
+	lbl_rango_personal_sel.modulate = RankingMgr.color_rango(rango)
+	lbl_score_personal_sel.text = RankingMgr.formatear_score(int(mejor.get("score", 0)))
+	lbl_precision_personal_sel.text = "%.2f%%  ·  %dx" % [
+		float(mejor.get("accuracy", 0.0)) * 100.0,
+		int(mejor.get("max_combo", 0))
+	]
 
 func _on_clic_dificultad(idx_mapa: int, idx_dif: int):
 	if _seleccionando_mapa_mj:
@@ -1335,6 +2153,8 @@ func _on_clic_dificultad(idx_mapa: int, idx_dif: int):
 func seleccionar_cancion(idx_mapa: int, idx_dif: int):
 	if idx_mapa < 0 or idx_mapa >= biblioteca_mapas.size():
 		return
+	preview_menu_pausado = false
+	$AudioStreamPlayer.stream_paused = false
 	_mj_mapa_ya_cargado = false
 	indice_mapa_sel = idx_mapa
 	var mapa = biblioteca_mapas[idx_mapa]
@@ -1342,9 +2162,10 @@ func seleccionar_cancion(idx_mapa: int, idx_dif: int):
 	var dif = mapa["dificultades"][indice_dif_sel]
 	
 	lbl_titulo_sel.text = mapa["titulo"]
-	lbl_info_sel.text = "Artista: %s\nCreador: %s\nDificultad: %s\nObjetos: %d  |  CS: %.1f  |  AR: %.1f" % [
+	lbl_info_sel.text = "%s  ·  Mapeado por %s\n[%s]  %d objetos  ·  CS %.1f  ·  AR %.1f" % [
 		mapa["artista"], mapa["creador"], dif["version"], dif["notas"], dif["cs"], dif["ar"]
 	]
+	_actualizar_resumen_mejor_dificultad(mapa, dif)
 	offset_mapa_actual_ms = skin_manager.obtener_offset_mapa(str(dif.get("offset_id", "")))
 	_actualizar_labels_offset()
 	boton_jugar.disabled = _seleccionando_mapa_mj
@@ -1354,6 +2175,9 @@ func seleccionar_cancion(idx_mapa: int, idx_dif: int):
 	if ruta_audio_preview != mapa["ruta"]:
 		ruta_audio_preview = mapa["ruta"]
 		retomar_preview = false
+		$AudioStreamPlayer.stop()
+		$AudioStreamPlayer.stream = null
+		tiempo_preview_seg = 0.0
 		cargar_solo_audio_osz(mapa["ruta"], dif["archivo"])
 		if $AudioStreamPlayer.stream != null:
 			var largo = $AudioStreamPlayer.stream.get_length()
@@ -1363,6 +2187,7 @@ func seleccionar_cancion(idx_mapa: int, idx_dif: int):
 				tiempo_preview_seg = largo * 0.25
 			$AudioStreamPlayer.play(tiempo_preview_seg)
 			
+	_actualizar_reproductor_menu()
 	construir_lista_visual()
 	_refrescar_panel_multijugador()
 
@@ -1455,6 +2280,9 @@ func preparar_video(ruta_zip: String, nombre_video: String):
 	if video_manager.tiene_cache(ruta_zip, nombre_video):
 		reproducir_video(ruta_zip, nombre_video)
 		return
+	if OS.has_feature("android") and VideoMgr.extension_android(nombre_video):
+		reproducir_video(ruta_zip, nombre_video)
+		return
 	if VideoMgr.video_nativo_disponible() and VideoMgr.extension_nativa(nombre_video):
 		reproducir_video(ruta_zip, nombre_video)
 		return
@@ -1481,6 +2309,8 @@ func reproducir_video(ruta_zip: String, nombre_video: String):
 		return
 	if skin_manager != null and not skin_manager.mostrar_videos:
 		return
+	video_es_nativo = false
+	video_es_android = false
 	# 1) Caché .ogv (Linux/Windows con ffmpeg)
 	var stream = video_manager.cargar_video(ruta_zip, nombre_video)
 	if stream != null:
@@ -1491,8 +2321,26 @@ func reproducir_video(ruta_zip: String, nombre_video: String):
 		ajustar_video_a_pantalla()
 		video_player.play()
 		ocultar_aviso_video()
+		_configurar_finalizacion_mapa()
 		return
-	# 2) Decodificador nativo del sistema (Android/iOS)
+	# 2) Decodificador MediaCodec del plugin Android
+	if OS.has_feature("android") and VideoMgr.extension_android(nombre_video):
+		var ruta = video_manager.extraer_video(ruta_zip, nombre_video)
+		if ruta == "" or video_player_android == null:
+			mostrar_aviso_video("No se pudo extraer el video del mapa")
+			return
+		video_es_android = true
+		video_es_nativo = false
+		if not video_player_android.open_video(ruta):
+			video_es_android = false
+			return
+		video_activo = true
+		ajustar_video_a_pantalla()
+		video_player_android.play()
+		ocultar_aviso_video()
+		_configurar_finalizacion_mapa()
+		return
+	# 3) Ogg Theora, compatible con VideoStreamPlayer sin extensiones.
 	if VideoMgr.video_nativo_disponible() and VideoMgr.extension_nativa(nombre_video) and video_player_nativo != null:
 		var stream_nat = video_manager.cargar_video_nativo(ruta_zip, nombre_video)
 		if stream_nat == null:
@@ -1504,10 +2352,12 @@ func reproducir_video(ruta_zip: String, nombre_video: String):
 		ajustar_video_a_pantalla()
 		video_player_nativo.play()
 		ocultar_aviso_video()
+		_configurar_finalizacion_mapa()
 
 func detener_video():
 	video_activo = false
 	video_es_nativo = false
+	video_es_android = false
 	if video_player != null:
 		video_player.stop()
 		video_player.visible = false
@@ -1516,7 +2366,23 @@ func detener_video():
 		video_player_nativo.stop()
 		video_player_nativo.visible = false
 		video_player_nativo.stream = null
+	if video_player_android != null:
+		video_player_android.stop()
+		video_player_android.visible = false
+		video_player_android.stream = null
 	ocultar_aviso_video()
+
+func _reproductor_video_actual() -> Variant:
+	if video_es_android:
+		return video_player_android
+	return video_player_nativo if video_es_nativo else video_player
+
+func _on_android_video_error(message: String) -> void:
+	video_activo = false
+	video_es_android = false
+	if video_player_android != null:
+		video_player_android.visible = false
+	mostrar_aviso_video(message)
 
 func ajustar_video_a_pantalla():
 	var tam_pant = get_viewport_rect().size
@@ -1526,6 +2392,9 @@ func ajustar_video_a_pantalla():
 	if video_player_nativo != null:
 		video_player_nativo.position = Vector2.ZERO
 		video_player_nativo.size = tam_pant
+	if video_player_android != null:
+		video_player_android.position = Vector2.ZERO
+		video_player_android.size = tam_pant
 
 func mostrar_aviso_video(texto: String):
 	if lbl_estado_video == null:
@@ -1639,7 +2508,7 @@ func construir_hud_juego():
 	var indicadores = HBoxContainer.new()
 	indicadores.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	indicadores.offset_left = 18
-	indicadores.offset_top = -62
+	indicadores.offset_top = -72
 	indicadores.offset_right = 350
 	indicadores.offset_bottom = -14
 	indicadores.add_theme_constant_override("separation", 8)
@@ -1688,7 +2557,7 @@ func construir_hud_juego():
 
 func _crear_indicador_entrada(padre: HBoxContainer, texto: String) -> Label:
 	var panel = PanelContainer.new()
-	panel.custom_minimum_size = Vector2(68, 42)
+	panel.custom_minimum_size = Vector2(68, 52)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var estilo = StyleBoxFlat.new()
 	estilo.bg_color = Color(0.04, 0.06, 0.10, 0.72)
@@ -1700,24 +2569,92 @@ func _crear_indicador_entrada(padre: HBoxContainer, texto: String) -> Label:
 	etiqueta.text = texto
 	etiqueta.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	etiqueta.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	etiqueta.add_theme_font_size_override("font_size", 16)
+	etiqueta.add_theme_font_size_override("font_size", 14)
 	etiqueta.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(etiqueta)
 	return etiqueta
 
+func _registrar_pulsacion_tecla(keycode: int):
+	if not jugando or skin_manager == null:
+		return
+	if _coincide_tecla_indicador(keycode, skin_manager.tecla_juego_1):
+		pulsaciones_tecla_1 += 1
+		indicador_tecla_1_hasta_ms = Time.get_ticks_msec() + 160
+	if _coincide_tecla_indicador(keycode, skin_manager.tecla_juego_2):
+		pulsaciones_tecla_2 += 1
+		indicador_tecla_2_hasta_ms = Time.get_ticks_msec() + 160
+
+func _coincide_tecla_indicador(a: int, b: int) -> bool:
+	if a == b:
+		return true
+	if a == KEY_NONE or b == KEY_NONE:
+		return false
+	return OS.get_keycode_string(a) == OS.get_keycode_string(b)
+
+func _registrar_pulsacion_mouse(button_index: int):
+	if not jugando:
+		return
+	var ahora_ms = Time.get_ticks_msec()
+	if button_index == MOUSE_BUTTON_LEFT:
+		pulsaciones_mouse_izq += 1
+		indicador_mouse_izq_hasta_ms = ahora_ms + 160
+	elif button_index == MOUSE_BUTTON_RIGHT:
+		pulsaciones_mouse_der += 1
+		indicador_mouse_der_hasta_ms = ahora_ms + 160
+
 func _actualizar_indicadores_entrada():
 	if entrada == null or skin_manager == null:
 		return
+	var ahora_usec = Time.get_ticks_usec()
+	if ahora_usec < _proxima_actualizacion_hud_entrada_usec:
+		return
+	_proxima_actualizacion_hud_entrada_usec = ahora_usec + INTERVALO_ACTUALIZACION_HUD_ENTRADA_USEC
+	var ahora_ms = Time.get_ticks_msec()
 	if lbl_hud_tecla_1 != null:
-		lbl_hud_tecla_1.text = OS.get_keycode_string(skin_manager.tecla_juego_1)
-		lbl_hud_tecla_1.modulate = Color(0.35, 1.0, 0.65) if entrada.tecla_presionada(skin_manager.tecla_juego_1) else Color(0.78, 0.84, 0.94)
+		var texto = "%s\n%d" % [
+			OS.get_keycode_string(skin_manager.tecla_juego_1),
+			pulsaciones_tecla_1
+		]
+		var presionada = entrada.tecla_presionada(skin_manager.tecla_juego_1)
+		_actualizar_visual_indicador_entrada(
+			lbl_hud_tecla_1,
+			texto,
+			presionada or ahora_ms < indicador_tecla_1_hasta_ms
+		)
 	if lbl_hud_tecla_2 != null:
-		lbl_hud_tecla_2.text = OS.get_keycode_string(skin_manager.tecla_juego_2)
-		lbl_hud_tecla_2.modulate = Color(0.35, 1.0, 0.65) if entrada.tecla_presionada(skin_manager.tecla_juego_2) else Color(0.78, 0.84, 0.94)
+		var texto = "%s\n%d" % [
+			OS.get_keycode_string(skin_manager.tecla_juego_2),
+			pulsaciones_tecla_2
+		]
+		var presionada = entrada.tecla_presionada(skin_manager.tecla_juego_2)
+		_actualizar_visual_indicador_entrada(
+			lbl_hud_tecla_2,
+			texto,
+			presionada or ahora_ms < indicador_tecla_2_hasta_ms
+		)
 	if lbl_hud_mouse_izq != null:
-		lbl_hud_mouse_izq.modulate = Color(0.35, 1.0, 0.65) if entrada.boton_mouse_presionado(MOUSE_BUTTON_LEFT) else Color(0.78, 0.84, 0.94)
+		var texto = "M1\n%d" % pulsaciones_mouse_izq
+		var presionado = entrada.boton_mouse_presionado(MOUSE_BUTTON_LEFT)
+		_actualizar_visual_indicador_entrada(
+			lbl_hud_mouse_izq,
+			texto,
+			presionado or ahora_ms < indicador_mouse_izq_hasta_ms
+		)
 	if lbl_hud_mouse_der != null:
-		lbl_hud_mouse_der.modulate = Color(0.35, 1.0, 0.65) if entrada.boton_mouse_presionado(MOUSE_BUTTON_RIGHT) else Color(0.78, 0.84, 0.94)
+		var texto = "M2\n%d" % pulsaciones_mouse_der
+		var presionado = entrada.boton_mouse_presionado(MOUSE_BUTTON_RIGHT)
+		_actualizar_visual_indicador_entrada(
+			lbl_hud_mouse_der,
+			texto,
+			presionado or ahora_ms < indicador_mouse_der_hasta_ms
+		)
+
+func _actualizar_visual_indicador_entrada(etiqueta: Label, texto: String, activo: bool):
+	if etiqueta.text != texto:
+		etiqueta.text = texto
+	var color = Color(0.35, 1.0, 0.65) if activo else Color(0.78, 0.84, 0.94)
+	if etiqueta.modulate != color:
+		etiqueta.modulate = color
 
 func construir_panel_pausa():
 	panel_pausa = Control.new()
@@ -1953,7 +2890,7 @@ func _saltar_intro() -> void:
 	btn_saltar_intro.visible = false
 	tiempo_jugado_seg = maxf(0.0, tiempo_salto + (skin_manager.offset_global_ms - offset_mapa_actual_ms) / 1000.0)
 	if video_activo:
-		var reproductor_video = video_player_nativo if video_es_nativo else video_player
+		var reproductor_video = _reproductor_video_actual()
 		if reproductor_video != null and reproductor_video.stream != null:
 			reproductor_video.stop()
 			reproductor_video.play()
@@ -1970,7 +2907,7 @@ func _pausar_juego(automatico_por_foco: bool = false):
 	audio_reproduciendose_antes_pausa = $AudioStreamPlayer.playing
 	if audio_reproduciendose_antes_pausa:
 		$AudioStreamPlayer.stream_paused = true
-	var reproductor_video = video_player_nativo if video_es_nativo else video_player
+	var reproductor_video = _reproductor_video_actual()
 	video_reproduciendose_antes_pausa = reproductor_video != null and reproductor_video.is_playing()
 	if video_reproduciendose_antes_pausa:
 		reproductor_video.paused = true
@@ -1994,7 +2931,7 @@ func reanudar_juego():
 	if audio_reproduciendose_antes_pausa:
 		$AudioStreamPlayer.stream_paused = false
 	audio_reproduciendose_antes_pausa = false
-	var reproductor_video = video_player_nativo if video_es_nativo else video_player
+	var reproductor_video = _reproductor_video_actual()
 	if video_reproduciendose_antes_pausa and reproductor_video != null:
 		reproductor_video.paused = false
 	video_reproduciendose_antes_pausa = false
@@ -2028,7 +2965,7 @@ func construir_panel_resultados():
 	panel_resultados.add_child(fondo_resultados_skin)
 	
 	fondo_resultados_sombra = ColorRect.new()
-	fondo_resultados_sombra.color = Color(0.0, 0.0, 0.0, 0.78)
+	fondo_resultados_sombra.color = Color(0.0, 0.0, 0.0, 0.68)
 	fondo_resultados_sombra.set_anchors_preset(Control.PRESET_FULL_RECT)
 	fondo_resultados_sombra.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel_resultados.add_child(fondo_resultados_sombra)
@@ -2037,87 +2974,256 @@ func construir_panel_resultados():
 	centro_resultados.set_anchors_preset(Control.PRESET_FULL_RECT)
 	panel_resultados.add_child(centro_resultados)
 	
-	var panel = PanelContainer.new()
-	panel.custom_minimum_size = Vector2(620, 0)
-	panel.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.07, 0.08, 0.13, 0.96), Color(0.35, 0.78, 1.0, 0.75)))
-	centro_resultados.add_child(panel)
+	panel_visual_resultados = PanelContainer.new()
+	panel_visual_resultados.custom_minimum_size = Vector2(1000, 0)
+	panel_visual_resultados.add_theme_stylebox_override(
+		"panel",
+		crear_estilo_tarjeta(Color(0.055, 0.065, 0.095, 0.97), Color(0.35, 0.78, 1.0, 0.72))
+	)
+	centro_resultados.add_child(panel_visual_resultados)
 	
 	var margen = MarginContainer.new()
-	margen.add_theme_constant_override("margin_left", 26)
-	margen.add_theme_constant_override("margin_right", 26)
-	margen.add_theme_constant_override("margin_top", 22)
-	margen.add_theme_constant_override("margin_bottom", 22)
-	panel.add_child(margen)
+	margen.add_theme_constant_override("margin_left", 24)
+	margen.add_theme_constant_override("margin_right", 24)
+	margen.add_theme_constant_override("margin_top", 20)
+	margen.add_theme_constant_override("margin_bottom", 20)
+	panel_visual_resultados.add_child(margen)
 	
 	var vbox = VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
+	vbox.add_theme_constant_override("separation", 11)
 	margen.add_child(vbox)
+
+	var encabezado = HBoxContainer.new()
+	encabezado.add_theme_constant_override("separation", 14)
+	vbox.add_child(encabezado)
+	var titulos_encabezado = VBoxContainer.new()
+	titulos_encabezado.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	titulos_encabezado.add_theme_constant_override("separation", 2)
+	encabezado.add_child(titulos_encabezado)
+
+	lbl_res_subtitulo = Label.new()
+	lbl_res_subtitulo.text = "NIVEL COMPLETADO"
+	lbl_res_subtitulo.add_theme_font_size_override("font_size", 12)
+	lbl_res_subtitulo.modulate = Color(0.35, 0.82, 1.0)
+	titulos_encabezado.add_child(lbl_res_subtitulo)
 	
 	lbl_res_titulo = Label.new()
-	lbl_res_titulo.text = "Resultados"
-	lbl_res_titulo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_res_titulo.text = "Artista - Canción [Dificultad]"
+	lbl_res_titulo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl_res_titulo.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lbl_res_titulo.add_theme_font_size_override("font_size", 22)
-	vbox.add_child(lbl_res_titulo)
-	
-	var hbox = HBoxContainer.new()
-	hbox.add_theme_constant_override("separation", 18)
-	vbox.add_child(hbox)
-	
+	lbl_res_titulo.add_theme_font_size_override("font_size", 21)
+	titulos_encabezado.add_child(lbl_res_titulo)
+
+	img_res_titulo_skin = TextureRect.new()
+	img_res_titulo_skin.custom_minimum_size = Vector2(150, 34)
+	img_res_titulo_skin.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	img_res_titulo_skin.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	img_res_titulo_skin.visible = false
+	encabezado.add_child(img_res_titulo_skin)
+	lbl_res_etiqueta = Label.new()
+	lbl_res_etiqueta.text = "RESULTADOS"
+	lbl_res_etiqueta.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lbl_res_etiqueta.add_theme_font_size_override("font_size", 15)
+	lbl_res_etiqueta.modulate = Color(0.78, 0.86, 1.0)
+	encabezado.add_child(lbl_res_etiqueta)
+
+	vbox.add_child(HSeparator.new())
+
+	var columnas_resultados = HBoxContainer.new()
+	columnas_resultados.add_theme_constant_override("separation", 18)
+	columnas_resultados.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vbox.add_child(columnas_resultados)
+	var columna_principal = VBoxContainer.new()
+	columna_principal.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	columna_principal.add_theme_constant_override("separation", 10)
+	columnas_resultados.add_child(columna_principal)
+	var columna_lateral = VBoxContainer.new()
+	columna_lateral.custom_minimum_size = Vector2(210, 0)
+	columna_lateral.add_theme_constant_override("separation", 10)
+	columnas_resultados.add_child(columna_lateral)
+	var titulo_ranking_resultados = Label.new()
+	titulo_ranking_resultados.text = "RANKING"
+	titulo_ranking_resultados.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	titulo_ranking_resultados.add_theme_font_size_override("font_size", 28)
+	titulo_ranking_resultados.modulate = Color(0.92, 0.95, 1.0)
+	columna_lateral.add_child(titulo_ranking_resultados)
+
+	var resumen = HBoxContainer.new()
+	resumen.add_theme_constant_override("separation", 18)
+	columna_principal.add_child(resumen)
+
+	var tarjeta_rango = PanelContainer.new()
+	tarjeta_rango.custom_minimum_size = Vector2(210, 230)
+	tarjeta_rango.add_theme_stylebox_override(
+		"panel",
+		crear_estilo_tarjeta(Color(0.09, 0.11, 0.16, 0.95), Color(0.35, 0.78, 1.0, 0.45))
+	)
+	columna_lateral.add_child(tarjeta_rango)
+	var contenido_rango = VBoxContainer.new()
+	contenido_rango.alignment = BoxContainer.ALIGNMENT_CENTER
+	contenido_rango.add_theme_constant_override("separation", 3)
+	tarjeta_rango.add_child(contenido_rango)
+	var etiqueta_rango = Label.new()
+	etiqueta_rango.text = "RANGO"
+	etiqueta_rango.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	etiqueta_rango.add_theme_font_size_override("font_size", 12)
+	etiqueta_rango.modulate = Color(0.65, 0.73, 0.86)
+	contenido_rango.add_child(etiqueta_rango)
+
+	img_res_rango = TextureRect.new()
+	img_res_rango.custom_minimum_size = Vector2(180, 155)
+	img_res_rango.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	img_res_rango.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	img_res_rango.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	img_res_rango.visible = false
+	contenido_rango.add_child(img_res_rango)
+
 	lbl_res_rango = Label.new()
-	lbl_res_rango.text = "S"
-	lbl_res_rango.custom_minimum_size = Vector2(120, 0)
+	lbl_res_rango.text = "SS"
 	lbl_res_rango.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl_res_rango.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	lbl_res_rango.add_theme_font_size_override("font_size", 76)
-	hbox.add_child(lbl_res_rango)
-	
-	var vbox_datos = VBoxContainer.new()
-	vbox_datos.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vbox_datos.add_theme_constant_override("separation", 4)
-	hbox.add_child(vbox_datos)
+	lbl_res_rango.add_theme_font_size_override("font_size", 112)
+	contenido_rango.add_child(lbl_res_rango)
+
+	var datos_principales = VBoxContainer.new()
+	datos_principales.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	datos_principales.add_theme_constant_override("separation", 6)
+	resumen.add_child(datos_principales)
+	var etiqueta_score = Label.new()
+	etiqueta_score.text = "PUNTUACIÓN TOTAL"
+	etiqueta_score.add_theme_font_size_override("font_size", 12)
+	etiqueta_score.modulate = Color(0.68, 0.76, 0.9)
+	datos_principales.add_child(etiqueta_score)
 	
 	lbl_res_score = Label.new()
 	lbl_res_score.text = "00000000"
-	lbl_res_score.add_theme_font_size_override("font_size", 30)
-	vbox_datos.add_child(lbl_res_score)
-	
-	lbl_res_acc = Label.new()
-	lbl_res_acc.text = "Accuracy: 100.00%"
-	lbl_res_acc.add_theme_font_size_override("font_size", 17)
-	vbox_datos.add_child(lbl_res_acc)
-	
-	lbl_res_combo = Label.new()
-	lbl_res_combo.text = "Combo máximo: 0x"
-	lbl_res_combo.add_theme_font_size_override("font_size", 17)
-	vbox_datos.add_child(lbl_res_combo)
-	
-	lbl_res_tiempo = Label.new()
-	lbl_res_tiempo.text = "Duración: 0:00"
-	lbl_res_tiempo.add_theme_font_size_override("font_size", 17)
-	vbox_datos.add_child(lbl_res_tiempo)
-	
+	lbl_res_score.add_theme_font_size_override("font_size", 38)
+	datos_principales.add_child(lbl_res_score)
+
+	barra_res_precision = ProgressBar.new()
+	barra_res_precision.min_value = 0.0
+	barra_res_precision.max_value = 100.0
+	barra_res_precision.value = 100.0
+	barra_res_precision.show_percentage = false
+	barra_res_precision.custom_minimum_size = Vector2(0, 12)
+	barra_res_precision.add_theme_stylebox_override(
+		"background",
+		crear_estilo_tarjeta(Color(0.025, 0.03, 0.045, 1.0), Color(0.22, 0.27, 0.36, 0.8))
+	)
+	var estilo_precision = StyleBoxFlat.new()
+	estilo_precision.bg_color = Color(0.25, 0.8, 1.0)
+	estilo_precision.set_corner_radius_all(4)
+	barra_res_precision.add_theme_stylebox_override("fill", estilo_precision)
+	datos_principales.add_child(barra_res_precision)
+
+	var metricas = HBoxContainer.new()
+	metricas.add_theme_constant_override("separation", 10)
+	datos_principales.add_child(metricas)
+	var tarjeta_precision = _crear_tarjeta_metrica_resultados("PRECISIÓN", "100.00%", Color(0.32, 0.82, 1.0), "ranking-accuracy")
+	metricas.add_child(tarjeta_precision["panel"])
+	lbl_res_acc = tarjeta_precision["valor"]
+	img_res_accuracy_skin = tarjeta_precision["icono"]
+	lbl_res_accuracy_titulo = tarjeta_precision["titulo"]
+	var tarjeta_combo = _crear_tarjeta_metrica_resultados("COMBO MÁXIMO", "0x", Color(1.0, 0.76, 0.32), "ranking-maxcombo")
+	metricas.add_child(tarjeta_combo["panel"])
+	lbl_res_combo = tarjeta_combo["valor"]
+	img_res_combo_skin = tarjeta_combo["icono"]
+	lbl_res_combo_titulo = tarjeta_combo["titulo"]
+	var tarjeta_tiempo = _crear_tarjeta_metrica_resultados("TIEMPO JUGADO", "00:00", Color(0.62, 0.82, 1.0))
+	metricas.add_child(tarjeta_tiempo["panel"])
+	lbl_res_tiempo = tarjeta_tiempo["valor"]
+
+	columna_principal.add_child(HSeparator.new())
+	var detalles = VBoxContainer.new()
+	detalles.add_theme_constant_override("separation", 18)
+	detalles.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	columna_principal.add_child(detalles)
+	var columna_aciertos = VBoxContainer.new()
+	columna_aciertos.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	columna_aciertos.add_theme_constant_override("separation", 8)
+	detalles.add_child(columna_aciertos)
+	var titulo_aciertos = Label.new()
+	titulo_aciertos.text = "RESULTADOS DE GOLPE"
+	titulo_aciertos.add_theme_font_size_override("font_size", 14)
+	titulo_aciertos.modulate = Color(0.8, 0.88, 1.0)
+	columna_aciertos.add_child(titulo_aciertos)
+
+	var grid_aciertos = GridContainer.new()
+	grid_aciertos.columns = 3
+	grid_aciertos.add_theme_constant_override("h_separation", 8)
+	grid_aciertos.add_theme_constant_override("v_separation", 8)
+	columna_aciertos.add_child(grid_aciertos)
+	var nombres_acierto = ["300", "100", "50", "GEKI", "KATU", "MISS"]
+	var colores_acierto = [
+		Color(0.35, 0.85, 1.0),
+		Color(0.4, 1.0, 0.65),
+		Color(1.0, 0.82, 0.35),
+		Color(0.35, 0.85, 1.0),
+		Color(0.4, 1.0, 0.65),
+		Color(1.0, 0.4, 0.42)
+	]
+	for i in range(nombres_acierto.size()):
+		var tarjeta_hit = PanelContainer.new()
+		tarjeta_hit.custom_minimum_size = Vector2(112, 90)
+		tarjeta_hit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tarjeta_hit.add_theme_stylebox_override(
+			"panel",
+			crear_estilo_tarjeta(Color(0.085, 0.1, 0.145, 0.96), colores_acierto[i].darkened(0.35))
+		)
+		grid_aciertos.add_child(tarjeta_hit)
+		var datos_hit = VBoxContainer.new()
+		datos_hit.alignment = BoxContainer.ALIGNMENT_CENTER
+		datos_hit.add_theme_constant_override("separation", 1)
+		tarjeta_hit.add_child(datos_hit)
+		var fila_hit = HBoxContainer.new()
+		fila_hit.alignment = BoxContainer.ALIGNMENT_CENTER
+		fila_hit.add_theme_constant_override("separation", 5)
+		datos_hit.add_child(fila_hit)
+		var icono_hit = TextureRect.new()
+		icono_hit.custom_minimum_size = Vector2(38, 24)
+		icono_hit.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icono_hit.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		icono_hit.visible = false
+		fila_hit.add_child(icono_hit)
+		img_res_hits.append(icono_hit)
+		var nombre_hit = Label.new()
+		nombre_hit.text = nombres_acierto[i]
+		nombre_hit.add_theme_font_size_override("font_size", 14)
+		nombre_hit.modulate = colores_acierto[i]
+		fila_hit.add_child(nombre_hit)
+		var valor_hit = Label.new()
+		valor_hit.text = "0"
+		valor_hit.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		valor_hit.add_theme_font_size_override("font_size", 24)
+		datos_hit.add_child(valor_hit)
+		lbl_res_hit_values.append(valor_hit)
+		var porcentaje_hit = Label.new()
+		porcentaje_hit.text = "0.0%"
+		porcentaje_hit.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		porcentaje_hit.add_theme_font_size_override("font_size", 11)
+		porcentaje_hit.modulate = Color(0.67, 0.73, 0.84)
+		datos_hit.add_child(porcentaje_hit)
+		lbl_res_hit_percentages.append(porcentaje_hit)
+
 	lbl_res_conteos = Label.new()
-	lbl_res_conteos.text = "300: 0   100: 0   50: 0   Miss: 0"
-	lbl_res_conteos.add_theme_font_size_override("font_size", 16)
-	lbl_res_conteos.modulate = Color(0.82, 0.88, 0.96)
-	vbox.add_child(lbl_res_conteos)
-	
-	var sep = HSeparator.new()
-	vbox.add_child(sep)
-	
+	lbl_res_conteos.text = "Golpes contabilizados: 0"
+	lbl_res_conteos.add_theme_font_size_override("font_size", 12)
+	lbl_res_conteos.modulate = Color(0.67, 0.73, 0.84)
+	columna_aciertos.add_child(lbl_res_conteos)
+
 	seccion_ranking_resultados = VBoxContainer.new()
+	seccion_ranking_resultados.custom_minimum_size = Vector2(315, 0)
 	seccion_ranking_resultados.add_theme_constant_override("separation", 6)
-	vbox.add_child(seccion_ranking_resultados)
+	detalles.add_child(seccion_ranking_resultados)
 
 	var lbl_top = Label.new()
-	lbl_top.text = "Mejores puntajes en este mapa"
-	lbl_top.add_theme_font_size_override("font_size", 15)
-	lbl_top.modulate = Color(0.7, 0.8, 0.95)
+	lbl_top.text = "MEJORES PUNTUACIONES"
+	lbl_top.add_theme_font_size_override("font_size", 14)
+	lbl_top.modulate = Color(0.8, 0.88, 1.0)
 	seccion_ranking_resultados.add_child(lbl_top)
 	
 	var scroll = ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(0, 150)
+	scroll.custom_minimum_size = Vector2(0, 108)
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	seccion_ranking_resultados.add_child(scroll)
 	
@@ -2126,14 +3232,14 @@ func construir_panel_resultados():
 	lista_res_ranking.add_theme_constant_override("separation", 4)
 	scroll.add_child(lista_res_ranking)
 	
-	var hbox_btn = HBoxContainer.new()
-	hbox_btn.add_theme_constant_override("separation", 10)
-	vbox.add_child(hbox_btn)
+	var hbox_btn = VBoxContainer.new()
+	hbox_btn.add_theme_constant_override("separation", 8)
+	columna_lateral.add_child(hbox_btn)
 	
 	btn_res_reintentar = Button.new()
-	btn_res_reintentar.text = "↻  Reintentar"
+	btn_res_reintentar.text = "REINTENTAR"
 	btn_res_reintentar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn_res_reintentar.custom_minimum_size = Vector2(0, 42)
+	btn_res_reintentar.custom_minimum_size = Vector2(0, 46)
 	btn_res_reintentar.pressed.connect(func():
 		panel_resultados.visible = false
 		_on_jugar_presionado()
@@ -2141,16 +3247,16 @@ func construir_panel_resultados():
 	hbox_btn.add_child(btn_res_reintentar)
 
 	btn_res_ranking = Button.new()
-	btn_res_ranking.text = "★  Ranking"
+	btn_res_ranking.text = "RANKING"
 	btn_res_ranking.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn_res_ranking.custom_minimum_size = Vector2(0, 42)
+	btn_res_ranking.custom_minimum_size = Vector2(0, 46)
 	btn_res_ranking.pressed.connect(func(): mostrar_ranking(false))
 	hbox_btn.add_child(btn_res_ranking)
 
 	btn_res_volver = Button.new()
-	btn_res_volver.text = "←  Volver"
+	btn_res_volver.text = "VOLVER AL SELECTOR"
 	btn_res_volver.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn_res_volver.custom_minimum_size = Vector2(0, 42)
+	btn_res_volver.custom_minimum_size = Vector2(0, 46)
 	btn_res_volver.pressed.connect(func():
 		panel_resultados.visible = false
 		volver_al_menu()
@@ -2186,6 +3292,43 @@ func construir_panel_resultados():
 	)
 	acciones_fallo_skin.add_child(btn_fallo_skin_volver)
 	_aplicar_skin_panel_resultados(false)
+
+func _crear_tarjeta_metrica_resultados(
+	titulo: String,
+	valor: String,
+	color: Color,
+	clave_icono: String = ""
+) -> Dictionary:
+	var panel = PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.custom_minimum_size = Vector2(150, 70)
+	panel.add_theme_stylebox_override(
+		"panel",
+		crear_estilo_tarjeta(Color(0.085, 0.1, 0.145, 0.96), color.darkened(0.42))
+	)
+	var contenido = VBoxContainer.new()
+	contenido.add_theme_constant_override("separation", 2)
+	panel.add_child(contenido)
+	var fila_titulo = HBoxContainer.new()
+	fila_titulo.add_theme_constant_override("separation", 4)
+	contenido.add_child(fila_titulo)
+	var icono = TextureRect.new()
+	icono.custom_minimum_size = Vector2(90, 24)
+	icono.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icono.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icono.visible = not clave_icono.is_empty()
+	fila_titulo.add_child(icono)
+	var etiqueta = Label.new()
+	etiqueta.text = titulo
+	etiqueta.add_theme_font_size_override("font_size", 10)
+	etiqueta.modulate = Color(0.67, 0.73, 0.84)
+	fila_titulo.add_child(etiqueta)
+	var lbl_valor = Label.new()
+	lbl_valor.text = valor
+	lbl_valor.add_theme_font_size_override("font_size", 18)
+	lbl_valor.modulate = color
+	contenido.add_child(lbl_valor)
+	return {"panel": panel, "valor": lbl_valor, "icono": icono, "titulo": etiqueta}
 
 func construir_panel_ranking():
 	panel_ranking = Control.new()
@@ -3307,6 +4450,8 @@ func _refrescar_panel_ranking():
 		pos += 1
 
 func _on_jugar_presionado():
+	if reproductor_derrota != null:
+		reproductor_derrota.stop()
 	if indice_mapa_sel < 0 or indice_mapa_sel >= biblioteca_mapas.size():
 		return
 	if red != null and red.partida_en_curso and not _mj_mapa_ya_cargado:
@@ -3319,6 +4464,8 @@ func _on_jugar_presionado():
 	pausa_por_foco = false
 	panel_pausa.visible = false
 	$AudioStreamPlayer.stream_paused = false
+	preview_menu_pausado = false
+	_actualizar_reproductor_menu()
 	if cursor_osu != null:
 		cursor_osu.establecer_pausado(false)
 	
@@ -3332,6 +4479,7 @@ func _on_jugar_presionado():
 		if not cargar_mapa_desde_osz(mapa["ruta"], dif["archivo"]):
 			lbl_info_sel.text = "No se pudo cargar el mapa: %s" % error_carga_mapa
 			return
+	_configurar_finalizacion_mapa()
 	
 	panel_menu_principal.visible = false
 	panel_selector.visible = false
@@ -3358,7 +4506,7 @@ func _on_jugar_presionado():
 	jugando = true
 	btn_saltar_intro.visible = _puede_saltar_intro()
 	if video_activo:
-		var vp_rep = video_player_nativo if video_es_nativo else video_player
+		var vp_rep = _reproductor_video_actual()
 		if vp_rep != null and vp_rep.stream != null:
 			vp_rep.stop()
 			vp_rep.play()
@@ -3366,12 +4514,22 @@ func _on_jugar_presionado():
 func volver_al_menu():
 	if pausa_activa:
 		reanudar_juego()
-	var desde = tiempo_jugado_seg
-	if musica_iniciada and $AudioStreamPlayer.stream != null:
+	var volver_desde_resultados_completados = (
+		panel_resultados != null
+		and panel_resultados.visible
+		and partida_terminada
+		and not partida_perdida
+	)
+	var desde = tiempo_preview_seg if volver_desde_resultados_completados else tiempo_jugado_seg
+	if volver_desde_resultados_completados:
+		$AudioStreamPlayer.stop()
+	elif musica_iniciada and $AudioStreamPlayer.stream != null:
 		desde = max(desde, $AudioStreamPlayer.get_playback_position())
 	
 	jugando = false
 	musica_iniciada = false
+	preview_menu_pausado = false
+	$AudioStreamPlayer.stream_paused = false
 	pausa_activa = false
 	entrada.establecer_bloqueada(false)
 	btn_saltar_intro.visible = false
@@ -3397,8 +4555,13 @@ func volver_al_menu():
 		retomar_preview = true
 
 func limpiar_partida():
+	if reproductor_derrota != null:
+		reproductor_derrota.stop()
 	notas_pendientes.clear()
+	indice_nota_pendiente = 0
 	periodos_descanso.clear()
+	periodos_sin_drenaje.clear()
+	drenaje_hp_por_segundo = 0.0
 	tiempo_primer_objeto = 0.0
 	vida_actual = 100.0
 	vida_hud_mostrada = vida_actual
@@ -3412,10 +4575,27 @@ func limpiar_partida():
 	conteo_100 = 0
 	conteo_50 = 0
 	conteo_miss = 0
+	conteo_geki = 0
+	conteo_katu_300 = 0
+	conteo_katu_100 = 0
+	resultados_por_combo_set.clear()
+	pulsaciones_tecla_1 = 0
+	pulsaciones_tecla_2 = 0
+	pulsaciones_mouse_izq = 0
+	pulsaciones_mouse_der = 0
+	indicador_tecla_1_hasta_ms = 0
+	indicador_tecla_2_hasta_ms = 0
+	indicador_mouse_izq_hasta_ms = 0
+	indicador_mouse_der_hasta_ms = 0
 	total_objetos_mapa = 0
 	objetos_resueltos = 0
+	tiempo_fin_ultima_nota = 0.0
+	tiempo_fin_audio_mapa = 0.0
 	tiempo_fin_mapa = 0.0
+	esperar_fin_medios_natural = false
+	continuar_media_en_resultados = false
 	tiempo_jugado_seg = 0.0
+	$AudioStreamPlayer.volume_db = volumen_musica_base_db
 	partida_terminada = false
 	partida_perdida = false
 	derrota_pendiente = false
@@ -3438,7 +4618,11 @@ func terminar_partida():
 	partida_terminada = true
 	partida_perdida = false
 	derrota_pendiente = false
-	_detener_partida_para_resultados()
+	var mantener_media = continuar_media_en_resultados and $AudioStreamPlayer.playing
+	if continuar_media_en_resultados and video_activo:
+		var reproductor_video = _reproductor_video_actual()
+		mantener_media = mantener_media or (reproductor_video != null and reproductor_video.is_playing())
+	_detener_partida_para_resultados(mantener_media)
 	_mostrar_resultados(false)
 	_enviar_puntaje_final(false)
 
@@ -3486,11 +4670,13 @@ func _terminar_animacion_derrota():
 	_mostrar_resultados(true)
 	_enviar_puntaje_final(true)
 
-func _detener_partida_para_resultados():
+func _detener_partida_para_resultados(mantener_media: bool = false):
 	jugando = false
 	musica_iniciada = false
-	$AudioStreamPlayer.stop()
-	detener_video()
+	if not mantener_media:
+		$AudioStreamPlayer.stop()
+		$AudioStreamPlayer.volume_db = volumen_musica_base_db
+		detener_video()
 	pausa_activa = false
 	if panel_pausa != null:
 		panel_pausa.visible = false
@@ -3502,6 +4688,8 @@ func _detener_partida_para_resultados():
 		btn_saltar_intro.visible = false
 	if btn_volver != null:
 		btn_volver.visible = false
+	for reproductor in pool_hitsounds:
+		reproductor.stop()
 	for hijo in contenedor_notas.get_children():
 		hijo.queue_free()
 
@@ -3524,18 +4712,41 @@ func _mostrar_resultados(es_derrota: bool):
 	if perfil_manager != null:
 		perfil_manager.sumar_estadisticas(perfil_manager.id_activo, puntuacion, max_combo,
 			conteo_300, conteo_100, conteo_50, conteo_miss, tiempo_jugado_seg)
+	if lista_canciones_vbox != null:
+		construir_lista_visual()
+	if indice_mapa_sel >= 0 and indice_mapa_sel < biblioteca_mapas.size():
+		var mapa_actual = biblioteca_mapas[indice_mapa_sel]
+		if indice_dif_sel >= 0 and indice_dif_sel < mapa_actual["dificultades"].size():
+			_actualizar_resumen_mejor_dificultad(mapa_actual, mapa_actual["dificultades"][indice_dif_sel])
 	
 	if lbl_res_titulo != null:
 		var encabezado = "¡DERROTA! — " if es_derrota else ""
 		lbl_res_titulo.text = "%s%s - %s [%s]" % [encabezado, titulo, artista, version]
-		lbl_res_titulo.modulate = Color(1.0, 0.32, 0.28) if es_derrota else Color.WHITE
+		lbl_res_titulo.modulate = Color(1.0, 0.72, 0.68) if es_derrota else Color.WHITE
+		lbl_res_subtitulo.text = "PARTIDA TERMINADA" if es_derrota else "NIVEL COMPLETADO"
+		lbl_res_subtitulo.modulate = Color(1.0, 0.38, 0.35) if es_derrota else Color(0.35, 0.82, 1.0)
 		lbl_res_rango.text = rango
 		lbl_res_rango.modulate = RankingMgr.color_rango(rango)
 		lbl_res_score.text = RankingMgr.formatear_score(puntuacion)
-		lbl_res_acc.text = "Accuracy: %.2f%%" % (acc * 100.0)
-		lbl_res_combo.text = "Combo máximo: %dx" % max_combo
-		lbl_res_tiempo.text = "Duración: %s" % RankingMgr.formatear_tiempo(tiempo_jugado_seg)
-		lbl_res_conteos.text = "300: %d    100: %d    50: %d    Miss: %d" % [conteo_300, conteo_100, conteo_50, conteo_miss]
+		lbl_res_acc.text = "%.2f%%" % (acc * 100.0)
+		barra_res_precision.value = clampf(acc * 100.0, 0.0, 100.0)
+		lbl_res_combo.text = "%dx" % max_combo
+		lbl_res_tiempo.text = RankingMgr.formatear_tiempo(tiempo_jugado_seg)
+		var conteos_golpe = [
+			maxi(0, conteo_300 - conteo_geki - conteo_katu_300),
+			maxi(0, conteo_100 - conteo_katu_100),
+			conteo_50,
+			conteo_geki,
+			conteo_katu_300 + conteo_katu_100,
+			conteo_miss
+		]
+		var total_golpes = conteo_300 + conteo_100 + conteo_50 + conteo_miss
+		for i in range(lbl_res_hit_values.size()):
+			var cantidad = int(conteos_golpe[i])
+			lbl_res_hit_values[i].text = str(cantidad)
+			var porcentaje = float(cantidad) / float(total_golpes) * 100.0 if total_golpes > 0 else 0.0
+			lbl_res_hit_percentages[i].text = "%.1f%%" % porcentaje
+		lbl_res_conteos.text = "GOLPES CONTABILIZADOS: %d" % total_golpes
 	
 	if lista_res_ranking != null and ranking_manager != null:
 		for hijo in lista_res_ranking.get_children():
@@ -3555,7 +4766,10 @@ func _mostrar_resultados(es_derrota: bool):
 	
 	if panel_resultados != null:
 		_aplicar_skin_panel_resultados(es_derrota)
+		panel_resultados.modulate.a = 0.0
 		panel_resultados.visible = true
+		var tween = create_tween()
+		tween.tween_property(panel_resultados, "modulate:a", 1.0, 0.3).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 func _enviar_puntaje_final(es_derrota: bool):
 	if red != null and red.activo():
@@ -3564,6 +4778,8 @@ func _enviar_puntaje_final(es_derrota: bool):
 			red.finalizar_partida()
 
 func _input(event):
+	if entrada != null:
+		entrada.registrar_evento_visual(event)
 	if indice_tecla_captura < 0:
 		return
 	if panel_opciones == null or not panel_opciones.visible:
@@ -3647,7 +4863,10 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String) -> bool:
 	tiempo_primer_objeto = 0.0
 	error_carga_mapa = ""
 	notas_pendientes.clear()
+	indice_nota_pendiente = 0
 	periodos_descanso.clear()
+	periodos_sin_drenaje.clear()
+	drenaje_hp_por_segundo = 0.0
 	var zip = ZIPReader.new()
 	if zip.open(ruta) != OK:
 		error_carga_mapa = "No se pudo abrir el archivo .osz."
@@ -3671,6 +4890,7 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String) -> bool:
 	var timing_points = []
 	var num_combo: int = 1
 	var idx_color: int = 0
+	var combo_set_id: int = 0
 	tiempo_primer_objeto = -1.0
 	lead_in_mapa = 2.0
 	
@@ -3719,6 +4939,8 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String) -> bool:
 					tiempo_primer_objeto = tiempo_seg
 				var tipo = int(partes[3])
 				if (tipo & 4) != 0:
+					if not notas_pendientes.is_empty():
+						combo_set_id += 1
 					num_combo = 1
 					idx_color = (idx_color + 1) % colores_combo.size()
 				else:
@@ -3732,6 +4954,7 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String) -> bool:
 					if partes.size() >= 6:
 						dur_spinner = max(0.25, (float(partes[5]) / 1000.0) - tiempo_seg)
 				var puntos_locales = PackedVector2Array()
+				var puntos_visuales = PackedVector2Array()
 				var duracion = 0.0
 				var reps = 1
 				var tiempos_ticks = PackedFloat32Array()
@@ -3746,8 +4969,9 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String) -> bool:
 							puntos_crudos.append(p_glob - pos_inicio)
 					reps = max(1, int(partes[6]))
 					var largo_pixeles = float(partes[7]) * escala_campo
-					var curva_suave = construir_curva_slider(tipo_curva, puntos_crudos)
-					puntos_locales = recortar_puntos_slider(curva_suave, largo_pixeles)
+					var curva = construir_curva_slider(tipo_curva, puntos_crudos)
+					puntos_locales = recortar_puntos_slider(curva, largo_pixeles)
+					puntos_visuales = suavizar_trazo_slider(puntos_locales)
 					var datos_tp = obtener_datos_timing(timing_points, tiempo_seg)
 					duracion = max(0.05, (float(partes[7]) / (slider_mult * 100.0 * datos_tp[1])) * (datos_tp[0] / 1000.0) * reps)
 					var beat_seg = max(0.05, (datos_tp[0] / 1000.0))
@@ -3762,9 +4986,11 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String) -> bool:
 				notas_pendientes.append({
 					"tiempo": tiempo_seg, "pos": pos_inicio, "combo": num_combo,
 					"color": colores_combo[idx_color], "es_slider": es_slider,
-					"puntos": puntos_locales, "duracion": duracion, "repeticiones": reps,
+					"puntos": puntos_locales, "puntos_visuales": puntos_visuales,
+					"duracion": duracion, "repeticiones": reps,
 					"ticks": tiempos_ticks.size(), "tiempos_ticks": tiempos_ticks,
-					"es_spinner": es_spinner, "dur_spinner": dur_spinner
+					"es_spinner": es_spinner, "dur_spinner": dur_spinner,
+					"combo_set_id": combo_set_id, "es_ultimo_objeto_combo": false
 				})
 	zip.close()
 	if tiempo_primer_objeto < 0.0:
@@ -3772,24 +4998,26 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String) -> bool:
 	if notas_pendientes.is_empty():
 		error_carga_mapa = "La dificultad no contiene objetos de juego."
 		return false
+	marcar_fin_combo_sets(notas_pendientes)
 	radio_escalado = (54.4 - 4.48 * cs) * escala_campo
 	total_objetos_mapa = notas_pendientes.size()
-	tiempo_fin_mapa = 0.0
+	tiempo_fin_ultima_nota = 0.0
 	for n in notas_pendientes:
 		var fin_n = float(n["tiempo"])
 		if n["es_slider"]:
 			fin_n += float(n["duracion"])
 		elif n["es_spinner"]:
 			fin_n += float(n["dur_spinner"])
-		tiempo_fin_mapa = maxf(tiempo_fin_mapa, fin_n)
+		tiempo_fin_ultima_nota = maxf(tiempo_fin_ultima_nota, fin_n)
+	_configurar_finalizacion_mapa()
 	overall_difficulty = clampf(od, 0.0, 10.0)
 	hp_drain_rate = clampf(hp, 0.0, 10.0)
-	var drain_time = maxf(1.0, tiempo_fin_mapa - tiempo_primer_objeto)
+	_preparar_drenaje_mapa()
+	var drain_time = maxf(1.0, tiempo_fin_ultima_nota - tiempo_primer_objeto)
 	var densidad = clampf(float(total_objetos_mapa) / drain_time * 8.0, 0.0, 16.0)
 	multiplicador_dificultad = int(round((
 		clampf(hp, 0.0, 10.0) + clampf(cs, 0.0, 10.0) + overall_difficulty + densidad
 	) / 38.0 * 5.0))
-	tiempo_fin_mapa += 1.5
 	if ar < 5.0:
 		tiempo_preempt = (1200.0 + 600.0 * (5.0 - ar) / 5.0) / 1000.0
 	elif ar > 5.0:
@@ -3798,13 +5026,30 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String) -> bool:
 		tiempo_preempt = 1.2
 	return true
 
+static func marcar_fin_combo_sets(notas: Array) -> void:
+	var cantidades_por_combo: Dictionary = {}
+	var indices_por_combo: Dictionary = {}
+	for i in range(notas.size()):
+		var combo_set_id = int(notas[i].get("combo_set_id", -1))
+		var indice = int(indices_por_combo.get(combo_set_id, 0))
+		notas[i]["combo_set_object_index"] = indice
+		indices_por_combo[combo_set_id] = indice + 1
+		cantidades_por_combo[combo_set_id] = int(cantidades_por_combo.get(combo_set_id, 0)) + 1
+	for nota in notas:
+		var combo_set_id = int(nota.get("combo_set_id", -1))
+		nota["combo_set_size"] = int(cantidades_por_combo[combo_set_id])
+		nota["es_ultimo_objeto_combo"] = (
+			int(nota["combo_set_object_index"]) == int(nota["combo_set_size"]) - 1
+		)
+
 func construir_curva_slider(tipo: String, puntos: Array) -> PackedVector2Array:
 	if puntos.size() < 2:
 		return PackedVector2Array(puntos)
 	if tipo == "L":
 		return _limpiar_puntos_slider(PackedVector2Array(puntos))
 	if tipo == "P" and puntos.size() == 3:
-		return _limpiar_puntos_slider(evaluar_arco_circular(puntos[0], puntos[1], puntos[2], 0))
+		var puntos_arco = evaluar_arco_circular(puntos[0], puntos[1], puntos[2], 0)
+		return _limpiar_puntos_slider(puntos_arco)
 	var resultado = PackedVector2Array()
 	var tramo = [puntos[0]]
 	for i in range(1, puntos.size()):
@@ -3822,18 +5067,56 @@ func _pasos_bezier_adaptativos(ctrl: Array) -> int:
 		largo += ctrl[i - 1].distance_to(ctrl[i])
 	return clampi(int(largo / 5.0), 16, 64)
 
-func _limpiar_puntos_slider(puntos: PackedVector2Array) -> PackedVector2Array:
+func _limpiar_puntos_slider(puntos: PackedVector2Array, distancia_minima: float = 2.0) -> PackedVector2Array:
 	if puntos.size() <= 2:
 		return puntos
 	var limpio = PackedVector2Array()
 	limpio.append(puntos[0])
 	for i in range(1, puntos.size() - 1):
-		if puntos[i].distance_to(limpio[limpio.size() - 1]) >= 2.0:
+		if puntos[i].distance_to(limpio[limpio.size() - 1]) >= distancia_minima:
 			limpio.append(puntos[i])
 	var ultimo = puntos[puntos.size() - 1]
-	if ultimo.distance_to(limpio[limpio.size() - 1]) >= 0.5 or limpio.size() == 1:
+	if ultimo.distance_to(limpio[limpio.size() - 1]) >= minf(distancia_minima, 0.5) or limpio.size() == 1:
 		limpio.append(ultimo)
 	return limpio
+
+func suavizar_trazo_slider(puntos: PackedVector2Array) -> PackedVector2Array:
+	if puntos.size() < 3:
+		return puntos
+	var suavizados = PackedVector2Array([puntos[0]])
+	for i in range(1, puntos.size() - 1):
+		var anterior = puntos[i - 1]
+		var actual = puntos[i]
+		var siguiente = puntos[i + 1]
+		var distancia_entrada = anterior.distance_to(actual)
+		var distancia_salida = actual.distance_to(siguiente)
+		if distancia_entrada < 0.001 or distancia_salida < 0.001:
+			continue
+		var direccion_entrada = (actual - anterior) / distancia_entrada
+		var direccion_salida = (siguiente - actual) / distancia_salida
+		var producto = direccion_entrada.dot(direccion_salida)
+		if producto > 0.9999 or producto < -0.95:
+			suavizados.append(actual)
+			continue
+		var recorte = minf(12.0, minf(distancia_entrada, distancia_salida) * 0.45)
+		var inicio_curva = actual - direccion_entrada * recorte
+		var fin_curva = actual + direccion_salida * recorte
+		if suavizados[suavizados.size() - 1].distance_to(inicio_curva) > 0.001:
+			suavizados.append(inicio_curva)
+		var largo_curva = inicio_curva.distance_to(actual) + actual.distance_to(fin_curva)
+		var pasos_curva = clampi(ceili(largo_curva / 1.5), 2, 16)
+		for paso in range(1, pasos_curva + 1):
+			var t = float(paso) / float(pasos_curva)
+			var inv_t = 1.0 - t
+			suavizados.append(
+				inicio_curva * (inv_t * inv_t)
+				+ actual * (2.0 * inv_t * t)
+				+ fin_curva * (t * t)
+			)
+	var ultimo = puntos[puntos.size() - 1]
+	if suavizados[suavizados.size() - 1].distance_to(ultimo) > 0.001:
+		suavizados.append(ultimo)
+	return suavizados
 
 func evaluar_arco_circular(p0: Vector2, p1: Vector2, p2: Vector2, pasos: int) -> PackedVector2Array:
 	var d = 2.0 * (p0.x * (p1.y - p2.y) + p1.x * (p2.y - p0.y) + p2.x * (p0.y - p1.y))
@@ -3852,7 +5135,9 @@ func evaluar_arco_circular(p0: Vector2, p1: Vector2, p2: Vector2, pasos: int) ->
 	var a2 = (p2 - centro).angle()
 	var cruz = (p1 - p0).cross(p2 - p0)
 	var barrido = fposmod(a2 - a0, TAU) if cruz > 0.0 else -fposmod(a0 - a2, TAU)
-	var pasos_reales = pasos if pasos > 0 else clampi(int(abs(barrido) * rad / 4.0), 20, 72)
+	var pasos_reales = pasos
+	if pasos_reales <= 0:
+		pasos_reales = clampi(int(abs(barrido) * rad / 4.0), 20, 72)
 	var salida = PackedVector2Array()
 	for s in range(pasos_reales + 1):
 		var ang = a0 + barrido * (float(s) / float(pasos_reales))
@@ -3918,7 +5203,7 @@ func recortar_puntos_slider(puntos: PackedVector2Array, largo_max: float) -> Pac
 func sincronizar_video(tiempo: float):
 	if not video_activo:
 		return
-	var vp = video_player_nativo if video_es_nativo else video_player
+	var vp = _reproductor_video_actual()
 	if vp == null or vp.stream == null:
 		return
 	if not vp.is_playing():
@@ -3954,25 +5239,27 @@ func _enviar_puntaje_red(delta: float):
 	_mj_ultima_acc = acc
 	red.enviar_puntaje(puntuacion, max_combo, acc)
 
-func _on_slider_tick(_pos: Vector2, nota: Node2D, es_cabeza: bool):
+func _on_slider_tick(_pos: Vector2, nota: Node2D, es_cabeza: bool, es_bono: bool):
 	if es_cabeza:
 		nota.set("combo_antes_slider", combo_actual)
 	combo_actual += 1
 	max_combo = maxi(max_combo, combo_actual)
-	_cambiar_vida(0.12 + (10.0 - hp_drain_rate) * 0.012)
+	_cambiar_vida(3.0 if es_cabeza else (2.0 if es_bono else 1.5))
 	reproducir_hitsound()
 
 func _on_spinner_bonus(puntos: int):
 	puntuacion += maxi(0, puntos)
-	if puntos >= 1100:
-		_cambiar_vida(0.3)
+	_cambiar_vida(1.0 if puntos >= 1000 else 0.85)
 
 func _on_slider_bonus(puntos: int):
 	puntuacion += maxi(0, puntos)
 
-func _on_slider_combo_break():
+func _on_slider_combo_break(es_cabeza: bool, es_cola: bool):
 	combo_actual = 0
-	_cambiar_vida(-(0.4 + hp_drain_rate * 0.08))
+	if es_cola:
+		return
+	var perdida = _valor_segun_hp(3.0, 12.5, 20.0) if es_cabeza else _valor_segun_hp(2.0, 7.5, 14.0)
+	_cambiar_vida(-perdida)
 
 func _on_spinner_iniciado(nota: Node2D):
 	nota.set("combo_antes_spinner", combo_actual)
@@ -3987,7 +5274,114 @@ func _cambiar_vida(cambio: float):
 		derrota_pendiente = true
 		call_deferred("_iniciar_derrota")
 
+func _valor_segun_hp(hp_0: float, hp_5: float, hp_10: float) -> float:
+	var hp = clampf(hp_drain_rate, 0.0, 10.0)
+	if hp <= 5.0:
+		return lerpf(hp_0, hp_5, hp / 5.0)
+	return lerpf(hp_5, hp_10, (hp - 5.0) / 5.0)
+
+func _preparar_drenaje_mapa():
+	periodos_sin_drenaje.clear()
+	for descanso in periodos_descanso:
+		var inicio_sin_drenaje = 0.0
+		var fin_sin_drenaje = tiempo_fin_ultima_nota
+		for nota in notas_pendientes:
+			var inicio_nota = float(nota["tiempo"])
+			var fin_nota = inicio_nota
+			if nota["es_slider"]:
+				fin_nota += float(nota["duracion"])
+			elif nota["es_spinner"]:
+				fin_nota += float(nota["dur_spinner"])
+			if fin_nota <= descanso.x:
+				inicio_sin_drenaje = maxf(inicio_sin_drenaje, fin_nota)
+			if inicio_nota >= descanso.y:
+				fin_sin_drenaje = minf(fin_sin_drenaje, inicio_nota)
+		if fin_sin_drenaje > inicio_sin_drenaje:
+			periodos_sin_drenaje.append(Vector2(inicio_sin_drenaje, fin_sin_drenaje))
+	periodos_sin_drenaje.sort_custom(func(a, b): return a.x < b.x)
+	drenaje_hp_por_segundo = _calcular_drenaje_hp_por_segundo(_crear_eventos_salud_perfecta())
+
+func _crear_eventos_salud_perfecta() -> Array[Dictionary]:
+	var eventos: Array[Dictionary] = []
+	for nota in notas_pendientes:
+		var inicio = float(nota["tiempo"])
+		if nota["es_slider"]:
+			var duracion = float(nota["duracion"])
+			_agregar_evento_salud(eventos, inicio, 3.0)
+			for progreso_tick in nota["tiempos_ticks"]:
+				_agregar_evento_salud(eventos, inicio + duracion * float(progreso_tick), 1.5)
+			var repeticiones = int(nota["repeticiones"])
+			for repeticion in range(maxi(0, repeticiones - 1)):
+				var progreso_repeticion = float(repeticion + 1) / float(repeticiones)
+				_agregar_evento_salud(eventos, inicio + duracion * progreso_repeticion, 2.0)
+			_agregar_evento_salud(eventos, inicio + duracion, 2.0)
+		elif nota["es_spinner"]:
+			var duracion = float(nota["dur_spinner"])
+			# Spinner tick bonuses are optional and excluded from osu!'s drain-rate simulation.
+			_agregar_evento_salud(eventos, inicio + duracion, 8.0)
+		else:
+			_agregar_evento_salud(eventos, inicio, 3.0)
+	eventos.sort_custom(func(a, b): return float(a["tiempo"]) < float(b["tiempo"]))
+	return eventos
+
+func _agregar_evento_salud(eventos: Array[Dictionary], tiempo: float, cambio: float):
+	eventos.append({"tiempo": tiempo, "cambio": cambio})
+
+func _calcular_drenaje_hp_por_segundo(eventos: Array[Dictionary]) -> float:
+	if eventos.size() <= 1:
+		return 0.0
+	var salud_minima_objetivo = _valor_segun_hp(99.0, 90.0, 40.0)
+	var inferior = 0.0
+	var superior = 1.0
+	while superior < 100000.0 and _simular_salud_minima(eventos, superior) > salud_minima_objetivo:
+		superior *= 2.0
+	if _simular_salud_minima(eventos, superior) > salud_minima_objetivo:
+		return 0.0
+	for _iteracion in range(36):
+		var medio = (inferior + superior) * 0.5
+		if _simular_salud_minima(eventos, medio) > salud_minima_objetivo:
+			inferior = medio
+		else:
+			superior = medio
+	return (inferior + superior) * 0.5
+
+func _simular_salud_minima(eventos: Array[Dictionary], drenaje: float) -> float:
+	var salud = 100.0
+	var salud_minima = 100.0
+	var tiempo_anterior = 0.0
+	var indice_descanso = 0
+	for evento in eventos:
+		var tiempo_evento = float(evento["tiempo"])
+		while (
+			indice_descanso < periodos_sin_drenaje.size()
+			and periodos_sin_drenaje[indice_descanso].y <= tiempo_evento
+		):
+			tiempo_anterior = tiempo_evento
+			indice_descanso += 1
+		salud -= maxf(0.0, tiempo_evento - tiempo_anterior) * drenaje
+		salud_minima = minf(salud_minima, salud)
+		salud = minf(100.0, salud + float(evento["cambio"]))
+		tiempo_anterior = tiempo_evento
+	return salud_minima
+
+func _aplicar_drenaje_pasivo(delta: float, tiempo: float):
+	if (
+		not jugando
+		or not musica_iniciada
+		or pausa_activa
+		or partida_terminada
+		or tiempo >= tiempo_fin_ultima_nota
+		or _esta_en_break(tiempo)
+	):
+		return
+	_cambiar_vida(-drenaje_hp_por_segundo * delta)
+
 func _esta_en_break(tiempo: float) -> bool:
+	if not periodos_sin_drenaje.is_empty():
+		for periodo in periodos_sin_drenaje:
+			if tiempo >= periodo.x and tiempo < periodo.y:
+				return true
+		return false
 	for periodo in periodos_descanso:
 		if tiempo >= periodo.x and tiempo < periodo.y:
 			return true
@@ -4011,11 +5405,10 @@ func _actualizar_barra_vida():
 func _animar_barra_vida(delta: float):
 	if barra_vida == null or is_equal_approx(vida_hud_mostrada, vida_actual):
 		return
-	vida_hud_mostrada = move_toward(
-		vida_hud_mostrada,
-		vida_actual,
-		VELOCIDAD_ANIMACION_VIDA_HUD * delta
-	)
+	var factor = 1.0 - exp(-SUAVIZADO_VIDA_HUD * maxf(delta, 0.0))
+	vida_hud_mostrada = lerpf(vida_hud_mostrada, vida_actual, factor)
+	if absf(vida_hud_mostrada - vida_actual) < 0.01:
+		vida_hud_mostrada = vida_actual
 	_actualizar_barra_vida()
 
 func _aplicar_skin_barra_vida():
@@ -4164,6 +5557,14 @@ func _aplicar_skin_panel_pausa():
 		"panel",
 		estilo_panel_pausa_respaldo if not skin_pausa_activa else StyleBoxEmpty.new()
 	)
+	var margen_pausa = contenido_pausa.get_parent() as MarginContainer
+	if margen_pausa != null:
+		var margen_horizontal = 0 if skin_pausa_activa else 24
+		var margen_vertical = 0 if skin_pausa_activa else 22
+		margen_pausa.add_theme_constant_override("margin_left", margen_horizontal)
+		margen_pausa.add_theme_constant_override("margin_right", margen_horizontal)
+		margen_pausa.add_theme_constant_override("margin_top", margen_vertical)
+		margen_pausa.add_theme_constant_override("margin_bottom", margen_vertical)
 	contenido_pausa.alignment = BoxContainer.ALIGNMENT_BEGIN if not skin_pausa_activa else BoxContainer.ALIGNMENT_CENTER
 	_aplicar_textura_boton_pausa(btn_pausa_reanudar, datos_continuar, "Reanudar (Esc)")
 	_aplicar_textura_boton_pausa(btn_pausa_reintentar, datos_reintentar, "Reintentar")
@@ -4185,9 +5586,15 @@ func _aplicar_textura_boton_pausa(boton: Button, datos: Dictionary, texto_respal
 	if skin_pausa_activa and textura != null:
 		var escala_hd = 0.5 if datos.get("hd", false) else 1.0
 		var tamano = textura.get_size() * escala_hd
-		var escala = minf(1.0, minf(320.0 / tamano.x, 80.0 / tamano.y))
-		boton.custom_minimum_size = tamano * escala
-		boton.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		if _textura_boton_es_franja_horizontal(textura):
+			var ancho = get_viewport_rect().size.x
+			var escala = ancho / tamano.x
+			boton.custom_minimum_size = Vector2(ancho, tamano.y * escala)
+			boton.size_flags_horizontal = Control.SIZE_FILL
+		else:
+			var escala = minf(1.0, minf(320.0 / tamano.x, 80.0 / tamano.y))
+			boton.custom_minimum_size = tamano * escala
+			boton.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	else:
 		boton.custom_minimum_size = Vector2(0, 42)
 		boton.size_flags_horizontal = Control.SIZE_FILL
@@ -4197,9 +5604,52 @@ func _aplicar_skin_panel_resultados(es_derrota: bool):
 		return
 	var textura_fondo := _obtener_textura_skin("fail-background") if es_derrota else null
 	var usar_fondo_skin = textura_fondo != null
+	if panel_visual_resultados != null:
+		panel_visual_resultados.add_theme_stylebox_override(
+			"panel",
+			crear_estilo_tarjeta(Color(0.055, 0.065, 0.095, 0.97), Color(0.35, 0.78, 1.0, 0.72))
+		)
 	fondo_resultados_skin.texture = textura_fondo
 	fondo_resultados_skin.visible = usar_fondo_skin
 	fondo_resultados_sombra.visible = not usar_fondo_skin
+	if img_res_titulo_skin != null:
+		img_res_titulo_skin.texture = _obtener_textura_skin("ranking-title")
+		img_res_titulo_skin.visible = img_res_titulo_skin.texture != null
+	if lbl_res_etiqueta != null:
+		lbl_res_etiqueta.visible = img_res_titulo_skin == null or not img_res_titulo_skin.visible
+	if img_res_rango != null and lbl_res_rango != null:
+		var rango_actual = lbl_res_rango.text.to_upper()
+		var clave_rango = "ranking-x" if rango_actual == "SS" else "ranking-" + rango_actual.to_lower()
+		img_res_rango.texture = _obtener_textura_skin(clave_rango)
+		img_res_rango.visible = img_res_rango.texture != null
+		lbl_res_rango.visible = not img_res_rango.visible
+	if img_res_accuracy_skin != null:
+		img_res_accuracy_skin.texture = _obtener_textura_skin("ranking-accuracy")
+		img_res_accuracy_skin.visible = img_res_accuracy_skin.texture != null
+		if lbl_res_accuracy_titulo != null:
+			lbl_res_accuracy_titulo.visible = not img_res_accuracy_skin.visible
+	if img_res_combo_skin != null:
+		img_res_combo_skin.texture = _obtener_textura_skin("ranking-maxcombo")
+		img_res_combo_skin.visible = img_res_combo_skin.texture != null
+		if lbl_res_combo_titulo != null:
+			lbl_res_combo_titulo.visible = not img_res_combo_skin.visible
+	var claves_hits = ["ranking-300", "ranking-100", "ranking-50", "ranking-300g", "ranking-100k", "ranking-miss"]
+	var claves_hits_respaldo = ["hit300", "hit100", "hit50", "hit300g", "hit100k", "hit0"]
+	for i in range(img_res_hits.size()):
+		var textura_hit = _obtener_textura_skin(claves_hits[i])
+		if textura_hit == null and i == 4:
+			textura_hit = _obtener_textura_skin("ranking-300k")
+		if textura_hit == null:
+			textura_hit = _obtener_textura_skin(claves_hits_respaldo[i])
+		if textura_hit == null and i == 4:
+			textura_hit = _obtener_textura_skin("hit300k")
+		img_res_hits[i].texture = textura_hit
+		img_res_hits[i].visible = textura_hit != null
+		img_res_hits[i].modulate = (
+			Color(0.35, 0.85, 1.0) if i == 3
+			else Color(0.4, 1.0, 0.65) if i == 4
+			else Color.WHITE
+		)
 	if seccion_ranking_resultados != null:
 		seccion_ranking_resultados.visible = not es_derrota
 	if btn_res_ranking != null:
@@ -4208,15 +5658,20 @@ func _aplicar_skin_panel_resultados(es_derrota: bool):
 		centro_resultados.visible = not usar_fondo_skin
 	if acciones_fallo_skin != null:
 		acciones_fallo_skin.visible = usar_fondo_skin
-	_aplicar_textura_boton_resultados(
+	_configurar_boton_resultados(
 		btn_res_reintentar,
-		_obtener_datos_textura_skin("pause-retry") if es_derrota else {},
-		"↻  Reintentar"
+		"REINTENTAR",
+		Color(0.12, 0.39, 0.63)
 	)
-	_aplicar_textura_boton_resultados(
+	_configurar_boton_resultados(
+		btn_res_ranking,
+		"RANKING",
+		Color(0.16, 0.22, 0.33)
+	)
+	_configurar_boton_resultados(
 		btn_res_volver,
-		_obtener_datos_textura_skin("pause-back") if es_derrota else {},
-		"←  Volver"
+		"ATRÁS",
+		Color(0.16, 0.22, 0.33)
 	)
 	if usar_fondo_skin:
 		_aplicar_textura_boton_resultados(
@@ -4232,8 +5687,48 @@ func _aplicar_skin_panel_resultados(es_derrota: bool):
 		_posicionar_boton_fallo_skin(btn_fallo_skin_reintentar, 0.52)
 		_posicionar_boton_fallo_skin(btn_fallo_skin_volver, 0.64)
 
+func _configurar_boton_resultados(boton: Button, texto: String, color_fondo: Color):
+	if boton == null:
+		return
+	boton.text = texto
+	boton.tooltip_text = ""
+	boton.custom_minimum_size = Vector2(0, 46)
+	boton.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	boton.add_theme_font_size_override("font_size", 15)
+	boton.add_theme_color_override("font_color", Color.WHITE)
+	for estado in ["normal", "hover", "pressed", "disabled", "focus"]:
+		var estilo = StyleBoxFlat.new()
+		estilo.bg_color = color_fondo
+		if estado == "hover":
+			estilo.bg_color = color_fondo.lightened(0.16)
+		elif estado == "pressed":
+			estilo.bg_color = color_fondo.darkened(0.18)
+		elif estado == "disabled":
+			estilo.bg_color = color_fondo.darkened(0.4)
+		estilo.border_color = color_fondo.lightened(0.28)
+		estilo.set_border_width_all(1)
+		estilo.set_corner_radius_all(4)
+		estilo.set_content_margin_all(8)
+		boton.add_theme_stylebox_override(estado, estilo)
+
 func _posicionar_boton_fallo_skin(boton: Button, ancla_y: float):
 	if boton == null:
+		return
+	var estilo = boton.get_theme_stylebox("normal") as StyleBoxTexture
+	var textura = estilo.texture if estilo != null else null
+	if _textura_boton_es_franja_horizontal(textura):
+		var ancho = get_viewport_rect().size.x
+		var escala = ancho / float(textura.get_width())
+		var alto = textura.get_height() * escala
+		boton.anchor_left = 0.0
+		boton.anchor_right = 1.0
+		boton.anchor_top = ancla_y
+		boton.anchor_bottom = ancla_y
+		boton.offset_left = 0.0
+		boton.offset_right = 0.0
+		boton.offset_top = -alto * 0.5
+		boton.offset_bottom = alto * 0.5
+		boton.custom_minimum_size = Vector2(0.0, alto)
 		return
 	var tamano = boton.custom_minimum_size
 	if tamano.x <= 0.0 or tamano.y <= 0.0:
@@ -4246,6 +5741,13 @@ func _posicionar_boton_fallo_skin(boton: Button, ancla_y: float):
 	boton.offset_right = tamano.x * 0.5
 	boton.offset_top = -tamano.y * 0.5
 	boton.offset_bottom = tamano.y * 0.5
+
+func _textura_boton_es_franja_horizontal(textura: Texture2D) -> bool:
+	return (
+		textura != null
+		and textura.get_width() > 640
+		and textura.get_width() / float(textura.get_height()) > 8.0
+	)
 
 func _aplicar_textura_boton_resultados(boton: Button, datos: Dictionary, texto_respaldo: String):
 	if boton == null:
@@ -4263,7 +5765,7 @@ func _aplicar_textura_boton_resultados(boton: Button, datos: Dictionary, texto_r
 	if textura != null:
 		var escala = 0.5 if datos.get("hd", false) else 1.0
 		var tamano = textura.get_size() * escala
-		var factor = minf(1.0, minf(240.0 / tamano.x, 62.0 / tamano.y))
+		var factor = minf(240.0 / tamano.x, 62.0 / tamano.y)
 		boton.custom_minimum_size = tamano * factor
 		boton.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	else:
@@ -4280,23 +5782,46 @@ func _obtener_datos_textura_skin(clave: String) -> Dictionary:
 	return {}
 
 func _actualizar_vida_por_resultado(texto: String):
-	var factor_hp = clampf(hp_drain_rate / 10.0, 0.0, 1.0)
-	var ganancia_300 = lerpf(1.0, 0.55, factor_hp)
 	match texto:
-		"300": _cambiar_vida(ganancia_300)
-		"100": _cambiar_vida(ganancia_300 * 0.65)
-		"50": _cambiar_vida(ganancia_300 * 0.35)
-		_: _cambiar_vida(-lerpf(4.5, 9.0, factor_hp))
+		"300": _cambiar_vida(3.0)
+		"100": _cambiar_vida(1.1)
+		"50": _cambiar_vida(0.2)
+		_: _cambiar_vida(-_valor_segun_hp(3.0, 12.5, 20.0))
 
-func _on_nota_resuelta(puntos: int, texto: String, pos: Vector2, combo_antes: int, es_slider: bool):
-	_actualizar_vida_por_resultado(texto)
+func _on_nota_resuelta(
+	puntos: int,
+	texto: String,
+	pos: Vector2,
+	combo_antes: int,
+	es_slider: bool,
+	nota: Node2D = null
+):
+	if not es_slider:
+		_actualizar_vida_por_resultado(texto)
+	var variante_combo = ""
+	if nota != null and nota.combo_set_id >= 0:
+		var combo_set_id = nota.combo_set_id
+		var estado_combo: Dictionary = resultados_por_combo_set.get(combo_set_id, {})
+		var resultados: Dictionary = estado_combo.get("resultados", {})
+		resultados[nota.combo_set_object_index] = puntos
+		estado_combo["resultados"] = resultados
+		var tamano_combo = maxi(1, nota.combo_set_size)
+		if resultados.size() >= tamano_combo:
+			var resultados_ordenados: Array = []
+			for i in range(tamano_combo):
+				resultados_ordenados.append(int(resultados.get(i, 0)))
+			variante_combo = RankingMgr.calcular_variante_combo(resultados_ordenados, true)
+			resultados_por_combo_set.erase(combo_set_id)
+		else:
+			resultados_por_combo_set[combo_set_id] = estado_combo
 	var combo_score = combo_antes if combo_antes >= 0 else combo_actual
 	if puntos > 0:
 		puntuacion += calcular_score_hit_v1(puntos, combo_score, multiplicador_dificultad)
 		if not es_slider:
 			combo_actual += 1
 			max_combo = maxi(max_combo, combo_actual)
-		reproducir_hitsound()
+		if not es_slider:
+			reproducir_hitsound()
 	else:
 		combo_actual = 0
 	
@@ -4305,14 +5830,53 @@ func _on_nota_resuelta(puntos: int, texto: String, pos: Vector2, combo_antes: in
 		"100": conteo_100 += 1
 		"50": conteo_50 += 1
 		_: conteo_miss += 1
+	match variante_combo:
+		"GEKI": conteo_geki += 1
+		"KATU_300": conteo_katu_300 += 1
+		"KATU_100": conteo_katu_100 += 1
+	var variante_visual = variante_combo if nota != null and nota.es_ultimo_objeto_combo else ""
+	var texto_visual = texto
 	var clave_hit = "hit" + ("0" if texto == "MISS" else texto)
+	var claves_hit_alternas: Array[String] = []
+	match variante_visual:
+		"GEKI":
+			texto_visual = "激"
+			clave_hit = "hit300g"
+			claves_hit_alternas = ["ranking-300g"]
+		"KATU_300":
+			texto_visual = "喝"
+			clave_hit = "hit300k"
+			claves_hit_alternas = ["hit100k", "ranking-300k", "ranking-100k"]
+		"KATU_100":
+			texto_visual = "喝"
+			clave_hit = "hit100k"
+			claves_hit_alternas = ["hit300k", "ranking-100k", "ranking-300k"]
 	var tex_hit = skin_manager.obtener_textura(clave_hit) if skin_manager != null else null
+	if skin_manager != null:
+		for clave_alterna in claves_hit_alternas:
+			if tex_hit != null:
+				break
+			tex_hit = skin_manager.obtener_textura(clave_alterna)
+	var color_indicador = Color.WHITE
+	var es_textura_indicador_fallback = false
+	if variante_visual == "GEKI":
+		color_indicador = Color(0.35, 0.85, 1.0)
+	elif variante_visual.begins_with("KATU"):
+		color_indicador = Color(0.4, 1.0, 0.65)
+	if tex_hit == null and variante_visual == "GEKI":
+		tex_hit = {"tex": TEXTURA_INDICADOR_GEKI, "hd": false}
+		es_textura_indicador_fallback = true
+	elif tex_hit == null and variante_visual.begins_with("KATU"):
+		tex_hit = {"tex": TEXTURA_INDICADOR_KATU, "hd": false}
+		es_textura_indicador_fallback = true
 	if tex_hit != null:
 		var sp = Sprite2D.new()
 		sp.texture = tex_hit["tex"]
 		sp.position = pos
+		sp.modulate = color_indicador
 		var mult_hd = 0.5 if tex_hit["hd"] else 1.0
-		var esc_base = (radio_escalado / 59.0) * mult_hd * 0.85
+		var factor_escala = 0.24 if es_textura_indicador_fallback else 0.85
+		var esc_base = (radio_escalado / 59.0) * mult_hd * factor_escala
 		sp.scale = Vector2(esc_base * 0.7, esc_base * 0.7)
 		add_child(sp)
 		var tw_sp = create_tween()
@@ -4322,9 +5886,15 @@ func _on_nota_resuelta(puntos: int, texto: String, pos: Vector2, combo_antes: in
 		return
 		
 	var lbl = Label.new()
-	lbl.text = texto
+	lbl.text = texto_visual
 	lbl.position = pos - Vector2(15, 15)
-	if texto == "300":
+	if variante_visual == "GEKI":
+		lbl.modulate = Color(0.35, 0.85, 1.0)
+		lbl.add_theme_font_size_override("font_size", 16)
+	elif variante_visual.begins_with("KATU"):
+		lbl.modulate = Color(0.4, 1.0, 0.65)
+		lbl.add_theme_font_size_override("font_size", 16)
+	elif texto == "300":
 		lbl.modulate = Color(0.3, 0.9, 1.0)
 	elif texto == "100":
 		lbl.modulate = Color(0.3, 1.0, 0.4)
@@ -4338,6 +5908,54 @@ func _on_nota_resuelta(puntos: int, texto: String, pos: Vector2, combo_antes: in
 	tween.parallel().tween_property(lbl, "modulate:a", 0.0, 0.4)
 	tween.tween_callback(lbl.queue_free)
 
+func _configurar_finalizacion_mapa():
+	tiempo_fin_audio_mapa = 0.0
+	esperar_fin_medios_natural = false
+	continuar_media_en_resultados = false
+	var stream: AudioStream = $AudioStreamPlayer.stream
+	if stream != null:
+		var duracion_audio = stream.get_length()
+		if duracion_audio > 0.0:
+			tiempo_fin_audio_mapa = _tiempo_mapa_desde_audio(duracion_audio)
+			var fin_medios_mapa = tiempo_fin_audio_mapa
+			var duracion_medios = duracion_audio
+			var reproductor_video = _reproductor_video_actual()
+			if video_activo and reproductor_video != null and reproductor_video.stream != null:
+				var duracion_video = reproductor_video.get_stream_length()
+				if duracion_video > 0.0:
+					fin_medios_mapa = maxf(fin_medios_mapa, duracion_video)
+					duracion_medios = maxf(duracion_medios, duracion_video)
+			var tiempo_restante = fin_medios_mapa - tiempo_fin_ultima_nota
+			var umbral_medios_cercano = minf(
+				duracion_medios * FRACCION_AUDIO_CERCANA_AL_FINAL,
+				UMBRAL_MAXIMO_AUDIO_CERCANO_AL_FINAL
+			)
+			if tiempo_restante >= 0.0 and tiempo_restante <= umbral_medios_cercano:
+				esperar_fin_medios_natural = true
+				tiempo_fin_mapa = fin_medios_mapa
+				return
+			if tiempo_restante > umbral_medios_cercano:
+				continuar_media_en_resultados = true
+				tiempo_fin_mapa = tiempo_fin_ultima_nota + ESPERA_RESULTADOS_TRAS_ULTIMA_NOTA
+				return
+	tiempo_fin_mapa = tiempo_fin_ultima_nota + ESPERA_RESULTADOS_TRAS_ULTIMA_NOTA
+
+func _debe_finalizar_mapa(
+	tiempo: float,
+	audio_terminado: bool = false,
+	video_terminado: bool = true
+) -> bool:
+	var sin_notas = (
+		contenedor_notas.get_child_count() == 0
+		and indice_nota_pendiente >= notas_pendientes.size()
+	)
+	if not sin_notas:
+		return false
+	var tiempo_actual = maxf(tiempo_jugado_seg, tiempo)
+	if esperar_fin_medios_natural:
+		return audio_terminado and video_terminado and tiempo_actual >= tiempo_fin_mapa - 0.1
+	return tiempo_actual >= tiempo_fin_mapa
+
 var _fps_mostrado: int = -1
 var _hud_score_prev: int = -1
 var _hud_acc_prev: float = -1.0
@@ -4345,14 +5963,20 @@ var _hud_seg_prev: int = -1
 var _hud_combo_prev: int = -1
 
 func _process(delta):
-	var fps = Engine.get_frames_per_second()
-	if fps != _fps_mostrado:
-		_fps_mostrado = fps
-		lbl_fps.text = "%d FPS" % fps
-		lbl_fps.modulate = Color(0.4, 1.0, 0.5) if fps >= 55 else Color(1.0, 0.8, 0.2)
+	if lbl_fps != null and lbl_fps.visible:
+		_tiempo_actualizacion_fps_ui += delta
+		if _tiempo_actualizacion_fps_ui >= INTERVALO_ACTUALIZACION_FPS_UI:
+			_tiempo_actualizacion_fps_ui = 0.0
+			var fps = Engine.get_frames_per_second()
+			if fps != _fps_mostrado:
+				_fps_mostrado = fps
+				lbl_fps.text = "%d FPS" % fps
+				lbl_fps.modulate = Color(0.4, 1.0, 0.5) if fps >= 55 else Color(1.0, 0.8, 0.2)
 
 	_animar_barra_vida(delta)
 	if pausa_activa:
+		if hud_juego != null:
+			_actualizar_indicadores_entrada()
 		return
 	
 	if not jugando:
@@ -4363,7 +5987,13 @@ func _process(delta):
 			lbl_logo_titulo.modulate = Color(0.45 * pulso, 0.88 * pulso, 1.0)
 		var mostrando_resultados = panel_resultados != null and panel_resultados.visible
 		var mostrando_derrota = panel_derrota != null and panel_derrota.visible
-		if $AudioStreamPlayer.stream != null and not $AudioStreamPlayer.playing and not mostrando_resultados and not mostrando_derrota:
+		if (
+			not preview_menu_pausado
+			and $AudioStreamPlayer.stream != null
+			and not $AudioStreamPlayer.playing
+			and not mostrando_resultados
+			and not mostrando_derrota
+		):
 			if retomar_preview:
 				retomar_preview = false
 			else:
@@ -4388,25 +6018,34 @@ func _process(delta):
 		else:
 			tiempo = -tiempo_espera
 	else:
-		tiempo = $AudioStreamPlayer.get_playback_position() + AudioServer.get_time_since_last_mix()
-		tiempo -= AudioServer.get_output_latency()
-		tiempo = max(0.0, tiempo)
-		# En multijugador se corrige la deriva contra el reloj compartido para
-		# que los golpes y sliders coincidan en ambos lados.
-		if red != null and red.activo() and _mj_tiempo_inicio_ms > 0:
-			var inicio_local := _mj_tiempo_inicio_ms
-			if not red.es_host:
-				inicio_local = red.reloj_local_desde_host(_mj_tiempo_inicio_ms)
-			var esperado = (float(Time.get_ticks_msec()) - float(inicio_local)) / 1000.0
-			if esperado > 0.0:
-				var deriva = esperado - tiempo
-				if abs(deriva) > 0.12:
-					tiempo = esperado
-					$AudioStreamPlayer.seek(esperado)
-		tiempo = _tiempo_mapa_desde_audio(tiempo)
+		if $AudioStreamPlayer.playing:
+			tiempo = $AudioStreamPlayer.get_playback_position() + AudioServer.get_time_since_last_mix()
+			tiempo -= AudioServer.get_output_latency()
+			tiempo = max(0.0, tiempo)
+			# En multijugador se corrige la deriva contra el reloj compartido para
+			# que los golpes y sliders coincidan en ambos lados.
+			if red != null and red.activo() and _mj_tiempo_inicio_ms > 0:
+				var inicio_local := _mj_tiempo_inicio_ms
+				if not red.es_host:
+					inicio_local = red.reloj_local_desde_host(_mj_tiempo_inicio_ms)
+				var esperado = (float(Time.get_ticks_msec()) - float(inicio_local)) / 1000.0
+				if esperado > 0.0:
+					var deriva = esperado - tiempo
+					if abs(deriva) > 0.12:
+						tiempo = esperado
+						$AudioStreamPlayer.seek(esperado)
+			tiempo = _tiempo_mapa_desde_audio(tiempo)
+		else:
+			tiempo = tiempo_jugado_seg + delta
+			if red != null and red.activo() and _mj_tiempo_inicio_ms > 0:
+				var inicio_local := _mj_tiempo_inicio_ms
+				if not red.es_host:
+					inicio_local = red.reloj_local_desde_host(_mj_tiempo_inicio_ms)
+				var esperado = (float(Time.get_ticks_msec()) - float(inicio_local)) / 1000.0
+				if esperado > 0.0:
+					tiempo = maxf(tiempo, _tiempo_mapa_desde_audio(esperado))
 
-	if musica_iniciada and not _esta_en_break(tiempo):
-		_cambiar_vida(-(0.05 + hp_drain_rate * 0.035) * delta)
+	_aplicar_drenaje_pasivo(delta, tiempo)
 	if vida_actual <= 0.0:
 		_iniciar_derrota()
 		return
@@ -4445,15 +6084,26 @@ func _process(delta):
 			_refrescar_hud_multijugador()
 	
 	if musica_iniciada and not partida_terminada:
-		var fin_audio = $AudioStreamPlayer.stream.get_length() if $AudioStreamPlayer.stream != null else 0.0
-		var fin_real = max(tiempo_fin_mapa, fin_audio)
-		var sin_notas = contenedor_notas.get_child_count() == 0 and notas_pendientes.is_empty()
-		if (fin_real > 0.0 and tiempo >= fin_real - 0.05) or (sin_notas and tiempo >= tiempo_fin_mapa and tiempo_fin_mapa > 0.0):
+		var audio_terminado = not $AudioStreamPlayer.playing and not $AudioStreamPlayer.stream_paused
+		var video_terminado = true
+		if esperar_fin_medios_natural and video_activo:
+			var reproductor_video = _reproductor_video_actual()
+			video_terminado = (
+				reproductor_video == null
+				or reproductor_video.stream == null
+				or not reproductor_video.is_playing()
+			)
+		if _debe_finalizar_mapa(tiempo, audio_terminado, video_terminado):
 			terminar_partida()
 			return
 	
-	while notas_pendientes.size() > 0 and tiempo >= notas_pendientes[0]["tiempo"] - tiempo_preempt:
-		var datos = notas_pendientes.pop_front()
+	while (
+		indice_nota_pendiente < notas_pendientes.size()
+		and tiempo >= notas_pendientes[indice_nota_pendiente]["tiempo"] - tiempo_preempt
+	):
+		var datos = notas_pendientes[indice_nota_pendiente]
+		notas_pendientes[indice_nota_pendiente] = {}
+		indice_nota_pendiente += 1
 		var nueva_nota = escena_nota.instantiate()
 		nueva_nota.tiempo_objetivo = datos["tiempo"]
 		nueva_nota.tiempo_aparicion = tiempo_preempt
@@ -4463,16 +6113,21 @@ func _process(delta):
 		nueva_nota.color_combo = datos["color"]
 		nueva_nota.es_slider = datos["es_slider"]
 		nueva_nota.puntos_slider = datos["puntos"]
+		nueva_nota.puntos_slider_visual = datos.get("puntos_visuales", PackedVector2Array())
 		nueva_nota.duracion_slider = datos["duracion"]
 		nueva_nota.repeticiones = datos["repeticiones"]
 		nueva_nota.total_ticks_slider = int(datos.get("ticks", 1))
 		nueva_nota.tiempos_ticks_slider = datos.get("tiempos_ticks", PackedFloat32Array())
 		nueva_nota.es_spinner = datos["es_spinner"]
 		nueva_nota.duracion_spinner = datos["dur_spinner"]
+		nueva_nota.combo_set_id = int(datos.get("combo_set_id", -1))
+		nueva_nota.combo_set_object_index = int(datos.get("combo_set_object_index", 0))
+		nueva_nota.combo_set_size = int(datos.get("combo_set_size", 1))
+		nueva_nota.es_ultimo_objeto_combo = bool(datos.get("es_ultimo_objeto_combo", false))
 		nueva_nota.overall_difficulty = overall_difficulty
 		nueva_nota.rotaciones_spinner_requeridas = NotaScript.calcular_rotaciones_spinner(
 			nueva_nota.duracion_spinner, overall_difficulty)
-		nueva_nota.nota_resuelta.connect(_on_nota_resuelta)
+		nueva_nota.nota_resuelta.connect(_on_nota_resuelta.bind(nueva_nota))
 		nueva_nota.slider_tick.connect(_on_slider_tick)
 		nueva_nota.spinner_bonus.connect(_on_spinner_bonus)
 		nueva_nota.slider_bonus.connect(_on_slider_bonus)
@@ -4482,5 +6137,5 @@ func _process(delta):
 		contenedor_notas.add_child(nueva_nota)
 		contenedor_notas.move_child(nueva_nota, 0)
 		
-	for hijo in contenedor_notas.get_children():
-		hijo.actualizar(tiempo)
+	for indice_nota in range(contenedor_notas.get_child_count()):
+		contenedor_notas.get_child(indice_nota).actualizar(tiempo)

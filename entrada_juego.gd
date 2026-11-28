@@ -8,6 +8,8 @@ extends Node
 signal toque_iniciado(id: int, pos: Vector2)
 signal toque_movido(id: int, pos: Vector2)
 signal toque_terminado(id: int)
+signal tecla_pulsada(keycode: int)
+signal boton_mouse_pulsado(button_index: int)
 
 ## Id reservado para el puntero del mouse (los dedos usan su index de touch).
 const PUNTERO_MOUSE: int = -1
@@ -25,11 +27,15 @@ var jugadores: Array = []
 var punteros: Dictionary = {}
 
 var _contador_t: int = 0
+var _dedo_cursor: int = -1
 var _mouse_presionado: bool = false
 var _mouse_pos: Vector2 = Vector2.ZERO
 var _botones_mouse_presionados: Dictionary = {}
 var _teclas_presionadas: Dictionary = {}
 var bloqueada: bool = false
+var usar_dedo_primario_como_cursor: bool = OS.has_feature("android")
+
+const META_EVENTO_VISUAL_REGISTRADO: StringName = &"beatpulse_visual_input_registered"
 
 func _enter_tree():
 	instancia = self
@@ -41,6 +47,7 @@ func _exit_tree():
 func configurar_jugadores(lista: Array):
 	jugadores = lista
 	punteros.clear()
+	_dedo_cursor = -1
 	_botones_mouse_presionados.clear()
 	_mouse_presionado = false
 	_teclas_presionadas.clear()
@@ -49,6 +56,7 @@ func establecer_bloqueada(valor: bool):
 	bloqueada = valor
 	if bloqueada:
 		punteros.clear()
+		_dedo_cursor = -1
 		_botones_mouse_presionados.clear()
 		_mouse_presionado = false
 		_teclas_presionadas.clear()
@@ -56,6 +64,7 @@ func establecer_bloqueada(valor: bool):
 func limpiar():
 	jugadores.clear()
 	punteros.clear()
+	_dedo_cursor = -1
 	_botones_mouse_presionados.clear()
 	_teclas_presionadas.clear()
 	_mouse_presionado = false
@@ -76,6 +85,7 @@ func teclas_de_jugador(id_jugador: int) -> Array:
 	return []
 
 func _input(event):
+	registrar_evento_visual(event)
 	if bloqueada:
 		return
 	if event is InputEventScreenTouch:
@@ -84,11 +94,21 @@ func _input(event):
 			if jid < 0:
 				return
 			_contador_t += 1
-			punteros[event.index] = {"pos": event.position, "jugador": jid, "presionado": true, "t": _contador_t}
+			punteros[event.index] = {
+				"pos": event.position,
+				"jugador": jid,
+				"presionado": true,
+				"t": _contador_t,
+				"orden": _contador_t
+			}
+			if usar_dedo_primario_como_cursor and _dedo_cursor == -1:
+				_dedo_cursor = event.index
 			toque_iniciado.emit(event.index, event.position)
 		else:
 			if punteros.has(event.index):
 				punteros.erase(event.index)
+			if event.index == _dedo_cursor:
+				_dedo_cursor = _siguiente_dedo_cursor()
 			toque_terminado.emit(event.index)
 	elif event is InputEventScreenDrag:
 		if punteros.has(event.index):
@@ -139,6 +159,28 @@ func _input(event):
 			_teclas_presionadas.erase(tecla_fisica)
 			_teclas_presionadas.erase(event.keycode)
 
+func registrar_evento_visual(event: InputEvent):
+	if event is InputEventKey:
+		if not event.pressed:
+			if event.has_meta(META_EVENTO_VISUAL_REGISTRADO):
+				event.remove_meta(META_EVENTO_VISUAL_REGISTRADO)
+			return
+		if event.echo or event.has_meta(META_EVENTO_VISUAL_REGISTRADO):
+			return
+		var tecla_fisica := codigo_tecla_evento(event)
+		if tecla_fisica != KEY_NONE:
+			event.set_meta(META_EVENTO_VISUAL_REGISTRADO, true)
+			tecla_pulsada.emit(tecla_fisica)
+	elif event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+		if not event.pressed:
+			if event.has_meta(META_EVENTO_VISUAL_REGISTRADO):
+				event.remove_meta(META_EVENTO_VISUAL_REGISTRADO)
+			return
+		if event.has_meta(META_EVENTO_VISUAL_REGISTRADO):
+			return
+		event.set_meta(META_EVENTO_VISUAL_REGISTRADO, true)
+		boton_mouse_pulsado.emit(event.button_index)
+
 ## Devuelve true si el jugador está presionando en algún lado.
 func presionando(id_jugador: int) -> bool:
 	if bloqueada:
@@ -174,6 +216,26 @@ func jugador_de_puntero(indice: int) -> int:
 func puntero_activo(indice: int) -> bool:
 	return punteros.has(indice)
 
+func es_dedo_cursor(indice: int) -> bool:
+	return usar_dedo_primario_como_cursor and _dedo_cursor != -1 and indice == _dedo_cursor and punteros.has(indice)
+
+func posicion_dedo_cursor() -> Vector2:
+	if es_dedo_cursor(_dedo_cursor):
+		return punteros[_dedo_cursor]["pos"]
+	return Vector2(-99999.0, -99999.0)
+
+func _siguiente_dedo_cursor() -> int:
+	var siguiente := -1
+	var orden_minimo := 2147483647
+	for indice in punteros:
+		if indice == PUNTERO_MOUSE:
+			continue
+		var orden := int(punteros[indice].get("orden", 0))
+		if orden < orden_minimo:
+			orden_minimo = orden
+			siguiente = int(indice)
+	return siguiente
+
 ## True si el evento corresponde a una tecla de algún jugador.
 func es_tecla_de_juego(keycode: int) -> bool:
 	for j in jugadores:
@@ -191,6 +253,8 @@ func jugador_de_tecla(keycode: int) -> int:
 
 ## Posición del puntero más reciente (dedo o mouse). Útil para dibujar el cursor.
 func posicion_ultimo_puntero() -> Vector2:
+	if es_dedo_cursor(_dedo_cursor):
+		return punteros[_dedo_cursor]["pos"]
 	var mejor := Vector2(-99999.0, -99999.0)
 	var mejor_t := -1
 	for k in punteros.keys():

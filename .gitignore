@@ -5,3 +5,10 @@
 /build/
 *.mp3
 *.mp3.import
+
+!/android/
+/android/*
+!/android/beatpulse-video-plugin/
+!/android/beatpulse-video-plugin/**
+/android/beatpulse-video-plugin/.gradle/
+/android/beatpulse-video-plugin/**/build/

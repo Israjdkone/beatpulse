@@ -80,6 +80,27 @@ static func calcular_rango(c300: int, c100: int, c50: int, cmiss: int) -> String
 		return "C"
 	return "D"
 
+static func calcular_variante_combo(resultados: Array, es_final_objeto: bool) -> String:
+	if not es_final_objeto or resultados.is_empty():
+		return ""
+	var todos_300 = true
+	var todos_al_menos_100 = true
+	for resultado in resultados:
+		var puntos = int(resultado)
+		if puntos != 300:
+			todos_300 = false
+		if puntos < 100:
+			todos_al_menos_100 = false
+	var ultimo_resultado = int(resultados.back())
+	if ultimo_resultado == 300:
+		if todos_300:
+			return "GEKI"
+		if todos_al_menos_100:
+			return "KATU_300"
+	elif ultimo_resultado == 100 and todos_al_menos_100:
+		return "KATU_100"
+	return ""
+
 static func color_rango(rango: String) -> Color:
 	match rango:
 		"SS":

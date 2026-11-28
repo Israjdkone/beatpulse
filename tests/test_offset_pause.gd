@@ -50,6 +50,23 @@ func _ejecutar():
 		quit(1)
 		return
 
+	var textura_boton_ancha = ImageTexture.create_from_image(Image.create(1360, 70, false, Image.FORMAT_RGBA8))
+	skin_manager.texturas["pause-continue"] = {"tex": textura_boton_ancha, "hd": false}
+	skin_manager.texturas["pause-retry"] = {"tex": textura_boton_ancha, "hd": false}
+	skin_manager.texturas["pause-back"] = {"tex": textura_boton_ancha, "hd": false}
+	game.call("aplicar_configuracion_visual")
+	var ancho_esperado = game.get_viewport_rect().size.x
+	var alto_esperado = 70.0 * ancho_esperado / 1360.0
+	for boton in [game.get("btn_pausa_reanudar"), game.get("btn_pausa_reintentar"), game.get("btn_pausa_salir")]:
+		if (
+			not is_equal_approx(boton.custom_minimum_size.x, ancho_esperado)
+			or not is_equal_approx(boton.custom_minimum_size.y, alto_esperado)
+			or boton.size_flags_horizontal != Control.SIZE_FILL
+		):
+			push_error("La franja ancha de la skin no se ajustó al ancho del menú de pausa")
+			quit(1)
+			return
+
 	skin_manager.texturas.erase("pause-overlay")
 	skin_manager.texturas.erase("pause-continue")
 	skin_manager.texturas.erase("pause-retry")
@@ -128,7 +145,7 @@ func _ejecutar():
 	clic.pressed = true
 	entrada._input(clic)
 	game.call("_actualizar_indicadores_entrada")
-	if game.get("lbl_hud_tecla_1").text != "A" or game.get("lbl_hud_tecla_1").modulate != Color(0.35, 1.0, 0.65):
+	if game.get("lbl_hud_tecla_1").text != "A\n0" or game.get("lbl_hud_tecla_1").modulate != Color(0.35, 1.0, 0.65):
 		push_error("No se mostró visualmente la tecla pulsada")
 		quit(1)
 		return
