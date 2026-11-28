@@ -129,9 +129,14 @@ func _input(event):
 	elif event is InputEventKey:
 		if event.echo:
 			return
+		var tecla_fisica := codigo_tecla_evento(event)
 		if event.pressed:
-			_teclas_presionadas[event.keycode] = true
+			if tecla_fisica != KEY_NONE:
+				_teclas_presionadas[tecla_fisica] = true
+			if event.keycode != KEY_NONE:
+				_teclas_presionadas[event.keycode] = true
 		else:
+			_teclas_presionadas.erase(tecla_fisica)
 			_teclas_presionadas.erase(event.keycode)
 
 ## Devuelve true si el jugador está presionando en algún lado.
@@ -142,7 +147,7 @@ func presionando(id_jugador: int) -> bool:
 		if int(p["jugador"]) == id_jugador and bool(p["presionado"]):
 			return true
 	for k in teclas_de_jugador(id_jugador):
-		if _teclas_presionadas.has(k):
+		if tecla_presionada(int(k)):
 			return true
 	return false
 
@@ -202,8 +207,37 @@ func posicion_ultimo_puntero() -> Vector2:
 func hay_presion() -> bool:
 	return not bloqueada and (not punteros.is_empty() or _mouse_presionado or not _teclas_presionadas.is_empty())
 
+static func codigo_tecla_evento(event: InputEventKey) -> int:
+	if event.physical_keycode != KEY_NONE:
+		return event.physical_keycode
+	return event.keycode
+
+func jugador_de_evento_tecla(event: InputEventKey) -> int:
+	var fisica := codigo_tecla_evento(event)
+	var candidatos: Array[int] = [fisica]
+	if event.keycode != KEY_NONE and event.keycode != fisica:
+		candidatos.append(event.keycode)
+	for j in jugadores:
+		for tecla in j["teclas"]:
+			if int(tecla) in candidatos or _mismo_nombre_tecla(int(tecla), fisica):
+				return int(j["id"])
+	return -1
+
 func tecla_presionada(keycode: int) -> bool:
-	return not bloqueada and _teclas_presionadas.has(keycode)
+	if bloqueada:
+		return false
+	if _teclas_presionadas.has(keycode):
+		return true
+	for pulsada in _teclas_presionadas:
+		if _mismo_nombre_tecla(int(pulsada), keycode):
+			return true
+	return false
+
+static func _mismo_nombre_tecla(a: int, b: int) -> bool:
+	if a == KEY_NONE or b == KEY_NONE:
+		return false
+	var nombre_a := OS.get_keycode_string(a)
+	return nombre_a != "" and nombre_a == OS.get_keycode_string(b)
 
 func boton_mouse_presionado(button_index: int) -> bool:
 	return not bloqueada and _botones_mouse_presionados.has(button_index)

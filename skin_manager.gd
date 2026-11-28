@@ -50,6 +50,7 @@ var color_track_slider: Color = Color(0.15, 0.15, 0.2, 0.95)
 var texturas: Dictionary = {}
 var digitos_combo: Array = [] # Array de 10 entradas {"tex": ImageTexture, "hd": bool} o null
 var hitsound_normal: AudioStream = null
+var failsound: AudioStream = null
 
 func _enter_tree():
 	instancia = self
@@ -231,6 +232,7 @@ func _reiniciar_valores_default():
 	digitos_combo.clear()
 	digitos_combo.resize(10)
 	hitsound_normal = null
+	failsound = null
 
 func cargar_skin(nombre_skin: String):
 	_reiniciar_valores_default()
@@ -257,6 +259,10 @@ func cargar_skin(nombre_skin: String):
 		"hitcircle", "hitcircleoverlay", "approachcircle",
 		"sliderfollowcircle", "reversearrow",
 		"spinner-circle", "spinner-approachcircle", "spinner-background",
+		"scorebar-bg", "scorebar-colour", "scorebar-marker",
+		"scorebar-ki", "scorebar-kidanger", "scorebar-kidanger2",
+		"fail-background", "section-fail",
+		"pause-overlay", "pause-continue", "pause-retry", "pause-back",
 		"hit300", "hit100", "hit50", "hit0"
 	]
 	for clave in claves_tex:
@@ -277,6 +283,9 @@ func cargar_skin(nombre_skin: String):
 		digitos_combo[d] = tex_d
 		
 	hitsound_normal = _cargar_audio_skin(mapa_archivos, "normal-hitnormal")
+	failsound = _cargar_audio_skin(mapa_archivos, "failsound")
+	if failsound == null:
+		failsound = _cargar_audio_skin(mapa_archivos, "failsound-soft")
 	skin_cambiada.emit()
 
 func _indexar_archivos_skin(dir_skin: String) -> Dictionary:

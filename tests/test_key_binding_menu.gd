@@ -16,6 +16,32 @@ func _ejecutar():
 		push_error("Las teclas configuradas no se aplicaron al jugador")
 		quit(1)
 		return
+	var entrada = game.get("entrada")
+	var pulsacion = InputEventKey.new()
+	pulsacion.keycode = KEY_Q
+	pulsacion.physical_keycode = KEY_A
+	pulsacion.pressed = true
+	entrada.call("_input", pulsacion)
+	game.call("_actualizar_indicadores_entrada")
+	if not entrada.call("tecla_presionada", KEY_A) or game.get("lbl_hud_tecla_1").modulate != Color(0.35, 1.0, 0.65):
+		push_error("El indicador no reconoció la posición física de la tecla configurada")
+		quit(1)
+		return
+	pulsacion.pressed = false
+	entrada.call("_input", pulsacion)
+	for boton in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+		var clic = InputEventMouseButton.new()
+		clic.button_index = boton
+		clic.pressed = true
+		entrada.call("_input", clic)
+		game.call("_actualizar_indicadores_entrada")
+		var indicador = game.get("lbl_hud_mouse_izq") if boton == MOUSE_BUTTON_LEFT else game.get("lbl_hud_mouse_der")
+		if indicador.modulate != Color(0.35, 1.0, 0.65):
+			push_error("El indicador no se iluminó para el botón del mouse %d" % boton)
+			quit(1)
+			return
+		clic.pressed = false
+		entrada.call("_input", clic)
 
 	game.get("panel_opciones").visible = true
 	game.call("_iniciar_captura_tecla", 0)

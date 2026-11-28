@@ -39,6 +39,8 @@ SliderTickRate:1
 	game.call("limpiar_partida")
 
 	var skin = game.get("skin_manager")
+	skin.offset_global_ms = 0.0
+	game.set("offset_mapa_actual_ms", 0.0)
 	var audio = AudioStreamWAV.new()
 	audio.format = AudioStreamWAV.FORMAT_16_BITS
 	audio.mix_rate = 44100

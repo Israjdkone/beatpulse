@@ -15,12 +15,13 @@ signal estado_cambiado
 signal jugadores_cambiados
 signal partida_preparar(mapa: Dictionary)
 signal partida_iniciada(mapa: Dictionary, tiempo_inicio_ms: int)
+signal partida_cancelada(motivo: String)
 signal puntajes_actualizados
 signal partida_terminada
 
 const PUERTO_DEFECTO: int = 27015
 const MAX_JUGADORES: int = 8
-const VERSION_PROTOCOLO: int = 3
+const VERSION_PROTOCOLO: int = 5
 const INTERVALO_LATIDO: float = 0.5
 const TIMEOUT_SEG: float = 6.0
 const MAX_PAYLOAD: int = 1 << 20
@@ -39,7 +40,7 @@ var mapa_actual: Dictionary = {}
 var _listos: Dictionary = {}
 var _esperando_listos: bool = false
 var _tiempo_espera_listos: float = 0.0
-const TIEMPO_MAX_ESPERA_LISTOS := 20.0
+const TIEMPO_MAX_ESPERA_LISTOS := 90.0
 var partida_en_curso: bool = false
 
 var _servidor: TCPServer = null
@@ -92,8 +93,7 @@ func _process(delta: float) -> void:
 	if _esperando_listos:
 		_tiempo_espera_listos -= delta
 		if _tiempo_espera_listos <= 0.0:
-			# Algun cliente no confirmo a tiempo: arranca igual para no colgar.
-			_lanzar_cuenta_atras()
+			_cancelar_partida("Se agotó el tiempo esperando a que todos carguen el mapa.")
 
 
 func _todos_listos() -> bool:
@@ -223,6 +223,9 @@ func desconectar() -> void:
 	_sync_t0 = 0
 	_sync_mejor_rtt = 1e9
 	_muestras_desfase.clear()
+	_esperando_listos = false
+	_tiempo_espera_listos = 0.0
+	_listos.clear()
 	if estado != Estado.DESCONECTADO:
 		estado = Estado.DESCONECTADO
 		estado_cambiado.emit()
@@ -242,11 +245,10 @@ func seleccionar_mapa(mapa: Dictionary) -> void:
 ## El host avisa a los clientes que preparen el mapa. Cuando todos confirman
 ## con "listo", se fija el instante de arranque y se lanza la cuenta atras.
 func iniciar_partida() -> void:
-	if not es_host:
-		return
-	if partida_en_curso:
+	if not es_host or not activo() or partida_en_curso or mapa_actual.is_empty():
 		return
 	partida_en_curso = true
+	_esperando_listos = false
 	_listos.clear()
 	_listos[1] = true
 	_enviar_todos({"t": "preparar", "mapa": mapa_actual})
@@ -259,6 +261,8 @@ func iniciar_partida() -> void:
 
 
 func _lanzar_cuenta_atras() -> void:
+	if not es_host or not partida_en_curso or not _todos_listos():
+		return
 	_esperando_listos = false
 	# Margen para que ambos lados terminen de cargar y se estabilicen.
 	var inicio := Time.get_ticks_msec() + 4000
@@ -271,6 +275,25 @@ func marcar_listo() -> void:
 	if es_host:
 		return
 	_enviar_servidor({"t": "listo"})
+
+
+func marcar_no_listo(motivo: String) -> void:
+	if es_host:
+		_cancelar_partida(motivo)
+		return
+	_enviar_servidor({"t": "fallo_preparacion", "motivo": motivo})
+
+
+func _cancelar_partida(motivo: String) -> void:
+	if not partida_en_curso:
+		return
+	if es_host:
+		_enviar_todos({"t": "cancelar", "motivo": motivo})
+	partida_en_curso = false
+	_esperando_listos = false
+	_tiempo_espera_listos = 0.0
+	_listos.clear()
+	partida_cancelada.emit(motivo)
 
 
 ## Convierte un instante del reloj del host al reloj local.
@@ -325,6 +348,9 @@ func finalizar_partida() -> void:
 	if not es_host:
 		return
 	partida_en_curso = false
+	_esperando_listos = false
+	_tiempo_espera_listos = 0.0
+	_listos.clear()
 	_enviar_todos({"t": "fin"})
 	partida_terminada.emit()
 
@@ -339,7 +365,7 @@ func _poll_servidor() -> void:
 		var c := _servidor.take_connection()
 		if c == null:
 			continue
-		if _conexiones.size() + 1 >= MAX_JUGADORES:
+		if partida_en_curso or _conexiones.size() + 1 >= MAX_JUGADORES:
 			c.disconnect_from_host()
 			continue
 		c.set_no_delay(true)
@@ -386,11 +412,17 @@ func _quitar(id: int) -> void:
 	if jugadores.erase(id):
 		_difundir_estado()
 		jugadores_cambiados.emit()
+		if _esperando_listos and _todos_listos():
+			_lanzar_cuenta_atras()
 
 
 func _procesar_mensaje(id: int, msg: Dictionary) -> void:
 	match str(msg.get("t", "")):
 		"hola":
+			if int(msg.get("version", -1)) != VERSION_PROTOCOLO:
+				error_ultimo = "Un jugador usa una versión incompatible de Beatpulse."
+				_quitar(id)
+				return
 			var j: Dictionary = jugadores.get(id, _nuevo_jugador("Jugador %d" % id, id))
 			j["nombre"] = str(msg.get("nombre", "Jugador %d" % id))
 			j["foto"] = str(msg.get("foto", ""))
@@ -417,9 +449,18 @@ func _procesar_mensaje(id: int, msg: Dictionary) -> void:
 			_enviar_todos({"t": "nombre", "id": id, "nombre": j["nombre"], "foto": j["foto"]})
 			jugadores_cambiados.emit()
 		"listo":
+			if not _esperando_listos or not jugadores.has(id):
+				return
 			_listos[id] = true
 			if _esperando_listos and _todos_listos():
 				_lanzar_cuenta_atras()
+		"fallo_preparacion":
+			if not partida_en_curso or not jugadores.has(id):
+				return
+			_cancelar_partida("%s no pudo preparar el mapa: %s" % [
+				str(jugadores.get(id, {}).get("nombre", "Un jugador")),
+				str(msg.get("motivo", "error desconocido"))
+			])
 		"latido":
 			pass
 		"sync":
@@ -485,6 +526,10 @@ func _poll_cliente() -> void:
 func _procesar_mensaje_cliente(msg: Dictionary) -> void:
 	match str(msg.get("t", "")):
 		"bienvenida":
+			if int(msg.get("version", -1)) != VERSION_PROTOCOLO:
+				error_ultimo = "La versión del anfitrión no es compatible. Actualicen Beatpulse."
+				desconectar()
+				return
 			_mi_id = int(msg.get("id", 0))
 			if _mi_id <= 0:
 				error_ultimo = "Version incompatible del host"
@@ -495,6 +540,9 @@ func _procesar_mensaje_cliente(msg: Dictionary) -> void:
 				var jh: Dictionary = jugadores.get(1, _nuevo_jugador("Host", 1))
 				jh["foto"] = foto_host
 				jugadores[1] = jh
+		"error":
+			error_ultimo = str(msg.get("motivo", "El anfitrión rechazó la conexión."))
+			desconectar()
 		"estado":
 			jugadores.clear()
 			for j in msg.get("jugadores", []):
@@ -562,6 +610,12 @@ func _procesar_mensaje_cliente(msg: Dictionary) -> void:
 		"fin":
 			partida_en_curso = false
 			partida_terminada.emit()
+		"cancelar":
+			partida_en_curso = false
+			_esperando_listos = false
+			_tiempo_espera_listos = 0.0
+			_listos.clear()
+			partida_cancelada.emit(str(msg.get("motivo", "El anfitrión canceló la partida.")))
 
 
 # ---------------------------------------------------------------- framing
@@ -593,8 +647,12 @@ func _drenar(id: int, es_servidor: bool) -> void:
 			continue
 		if es_servidor:
 			_procesar_mensaje(id, datos)
+			if not _conexiones.has(id):
+				return
 		else:
 			_procesar_mensaje_cliente(datos)
+			if estado == Estado.DESCONECTADO:
+				return
 
 	if pos > 0:
 		buf = buf.slice(pos)

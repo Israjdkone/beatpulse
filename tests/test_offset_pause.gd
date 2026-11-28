@@ -8,7 +8,67 @@ func _ejecutar():
 	root.add_child(game)
 	await process_frame
 
-	game.get("skin_manager").offset_global_ms = 35.0
+	var skin_manager = game.get("skin_manager")
+	var textura_overlay = ImageTexture.create_from_image(Image.create(8, 8, false, Image.FORMAT_RGBA8))
+	var textura_continuar = ImageTexture.create_from_image(Image.create(200, 50, false, Image.FORMAT_RGBA8))
+	var textura_reintentar = ImageTexture.create_from_image(Image.create(180, 45, false, Image.FORMAT_RGBA8))
+	var textura_salir = ImageTexture.create_from_image(Image.create(160, 40, false, Image.FORMAT_RGBA8))
+	skin_manager.texturas["pause-overlay"] = {"tex": textura_overlay, "hd": false}
+	skin_manager.texturas["pause-continue"] = {"tex": textura_continuar, "hd": false}
+	skin_manager.texturas["pause-retry"] = {"tex": textura_reintentar, "hd": false}
+	skin_manager.texturas["pause-back"] = {"tex": textura_salir, "hd": false}
+	game.call("aplicar_configuracion_visual")
+	if game.get("fondo_pausa_skin").texture != textura_overlay or game.get("fondo_pausa_respaldo").visible:
+		push_error("El menú de pausa no aplicó la textura de fondo de la skin")
+		quit(1)
+		return
+	if game.get("fondo_pausa_skin").stretch_mode != TextureRect.STRETCH_KEEP_ASPECT_COVERED:
+		push_error("El fondo de la skin no conserva su proporción")
+		quit(1)
+		return
+	if game.get("titulo_pausa").visible or game.get("lbl_mapa_pausa").visible:
+		push_error("El diseño original de pausa quedó superpuesto a la skin")
+		quit(1)
+		return
+	if not game.get("panel_visual_pausa").get_theme_stylebox("panel") is StyleBoxEmpty:
+		push_error("El panel original quedó visible sobre la skin")
+		quit(1)
+		return
+	var botones_pausa = [
+		[game.get("btn_pausa_reanudar"), textura_continuar],
+		[game.get("btn_pausa_reintentar"), textura_reintentar],
+		[game.get("btn_pausa_salir"), textura_salir]
+	]
+	for par in botones_pausa:
+		var estilo = par[0].get_theme_stylebox("normal")
+		if not estilo is StyleBoxTexture or estilo.texture != par[1]:
+			push_error("Un botón del menú de pausa no aplicó la textura de la skin")
+			quit(1)
+			return
+	if game.get("btn_pausa_reanudar").custom_minimum_size != Vector2(200, 50):
+		push_error("La imagen del botón de pausa se deformó")
+		quit(1)
+		return
+
+	skin_manager.texturas.erase("pause-overlay")
+	skin_manager.texturas.erase("pause-continue")
+	skin_manager.texturas.erase("pause-retry")
+	skin_manager.texturas.erase("pause-back")
+	game.call("aplicar_configuracion_visual")
+	if game.get("fondo_pausa_skin").visible or not game.get("fondo_pausa_respaldo").visible:
+		push_error("El menú de pausa no restauró el fondo de respaldo")
+		quit(1)
+		return
+	if not game.get("titulo_pausa").visible or not game.get("lbl_mapa_pausa").visible:
+		push_error("El diseño de pausa original no se restauró")
+		quit(1)
+		return
+	if game.get("btn_pausa_reanudar").text != "Reanudar (Esc)":
+		push_error("El texto del botón no se restauró con el diseño original")
+		quit(1)
+		return
+
+	skin_manager.offset_global_ms = 35.0
 	game.set("offset_mapa_actual_ms", -10.0)
 	var tiempo_ajustado: float = game.call("_tiempo_mapa_desde_audio", 2.0)
 	if not is_equal_approx(tiempo_ajustado, 2.045):
@@ -35,6 +95,16 @@ func _ejecutar():
 		push_error("No se recuperó el offset local del mapa")
 		quit(1)
 		return
+	if not game.get("controles_offset_mapa").visible or not game.get("lbl_offset_mapa_sel").text.contains("-15 ms"):
+		push_error("El offset del mapa no se mostró en el selector antes de jugar")
+		quit(1)
+		return
+	game.call("_ajustar_offset_mapa", 1.0)
+	if not is_equal_approx(game.get("offset_mapa_actual_ms"), -14.0):
+		push_error("No se pudo ajustar el offset antes de iniciar la partida")
+		quit(1)
+		return
+	game.call("_ajustar_offset_mapa", -1.0)
 	if not is_equal_approx(game.get("skin_manager").call("obtener_offset_mapa", "offset-antiguo"), 50.0):
 		push_error("El offset local excedió el rango de osu!")
 		quit(1)

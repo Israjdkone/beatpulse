@@ -3,8 +3,10 @@ extends Node
 
 const RUTA_RANKING = "user://ranking.json"
 const MAX_ENTRADAS_POR_MAPA = 10
+const VERSION_PUNTUACION: int = 2
 
 var datos: Dictionary = {
+	"score_version": VERSION_PUNTUACION,
 	"estadisticas": {
 		"partidas_jugadas": 0,
 		"tiempo_total_seg": 0.0,
@@ -29,6 +31,20 @@ func cargar():
 		return
 	var json = JSON.parse_string(txt)
 	if typeof(json) == TYPE_DICTIONARY:
+		if int(json.get("score_version", 0)) < VERSION_PUNTUACION:
+			datos["mapas"] = {}
+			datos["estadisticas"] = {
+				"partidas_jugadas": 0,
+				"tiempo_total_seg": 0.0,
+				"score_total": 0,
+				"mejor_combo_global": 0,
+				"total_300": 0,
+				"total_100": 0,
+				"total_50": 0,
+				"total_miss": 0
+			}
+			guardar()
+			return
 		if json.has("estadisticas") and typeof(json["estadisticas"]) == TYPE_DICTIONARY:
 			for k in datos["estadisticas"].keys():
 				if json["estadisticas"].has(k):
@@ -37,6 +53,7 @@ func cargar():
 			datos["mapas"] = json["mapas"]
 
 func guardar():
+	datos["score_version"] = VERSION_PUNTUACION
 	var f = FileAccess.open(RUTA_RANKING, FileAccess.WRITE)
 	if f != null:
 		f.store_string(JSON.stringify(datos, "\t"))

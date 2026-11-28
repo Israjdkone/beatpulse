@@ -1,0 +1,127 @@
+extends SceneTree
+
+func _initialize():
+	call_deferred("_ejecutar")
+
+func _ejecutar():
+	var game = load("res://juego.tscn").instantiate()
+	root.add_child(game)
+	await process_frame
+
+	game.set("ranking_manager", null)
+	game.set("perfil_manager", null)
+	var skin_manager = game.get("skin_manager")
+	var player: AudioStreamPlayer = game.get("reproductor_derrota")
+	var sonido_respaldo = game.get("sonido_derrota_sintetico")
+	if sonido_respaldo == null or player.stream != sonido_respaldo:
+		push_error("No se creó el sonido de derrota de respaldo")
+		quit(1)
+		return
+
+	var sonido_skin = AudioStreamWAV.new()
+	sonido_skin.format = AudioStreamWAV.FORMAT_16_BITS
+	sonido_skin.mix_rate = 44100
+	var samples = PackedByteArray()
+	samples.resize(44100 * 2)
+	sonido_skin.data = samples
+	var textura_fallo = ImageTexture.create_from_image(Image.create(16, 8, false, Image.FORMAT_RGBA8))
+	var textura_seccion = ImageTexture.create_from_image(Image.create(12, 4, false, Image.FORMAT_RGBA8))
+	var textura_reintentar = ImageTexture.create_from_image(Image.create(16, 5, false, Image.FORMAT_RGBA8))
+	var textura_volver = ImageTexture.create_from_image(Image.create(16, 5, false, Image.FORMAT_RGBA8))
+	skin_manager.failsound = sonido_skin
+	skin_manager.texturas["fail-background"] = {"tex": textura_fallo, "hd": false}
+	skin_manager.texturas["section-fail"] = {"tex": textura_seccion, "hd": false}
+	skin_manager.texturas["pause-retry"] = {"tex": textura_reintentar, "hd": false}
+	skin_manager.texturas["pause-back"] = {"tex": textura_volver, "hd": false}
+	game.call("aplicar_configuracion_visual")
+	if player.stream != sonido_skin:
+		push_error("No se seleccionó el sonido de fallo de la skin activa")
+		quit(1)
+		return
+	if (
+		game.get("fondo_derrota_skin").texture != textura_fallo
+		or game.get("imagen_derrota_skin").texture != textura_seccion
+		or game.get("imagen_derrota_skin").visible
+	):
+		push_error("La animación superpuso section-fail sobre el fondo completo de la skin")
+		quit(1)
+		return
+
+	game.set("jugando", true)
+	game.call("_cambiar_vida", -100.0)
+	game.call("_pausar_juego")
+	if game.get("pausa_activa") or game.get("panel_pausa").visible:
+		push_error("La pausa apareció mientras la derrota estaba pendiente")
+		quit(1)
+		return
+	await process_frame
+	await process_frame
+	if not game.get("partida_terminada") or not game.get("partida_perdida"):
+		push_error("La partida no terminó al llegar a cero de vida")
+		quit(1)
+		return
+	if not game.get("panel_derrota").visible or game.get("panel_resultados").visible:
+		push_error("No se mostró la animación de derrota antes de los resultados")
+		quit(1)
+		return
+	if game.get("panel_derrota").scale.x <= 1.0 or game.get("panel_derrota").modulate.a >= 1.0:
+		push_error("La derrota no inició su transición visual de zoom y fundido")
+		quit(1)
+		return
+	if player.stream != sonido_skin:
+		push_error("La derrota no mantuvo el sonido de la skin activa")
+		quit(1)
+		return
+	if not player.playing:
+		push_error("El sonido de derrota no se reprodujo")
+		quit(1)
+		return
+
+	await create_timer(1.8).timeout
+	if game.get("panel_derrota").visible or not game.get("panel_resultados").visible:
+		push_error("La animación de derrota no terminó mostrando los resultados")
+		quit(1)
+		return
+	if not game.get("lbl_res_titulo").text.begins_with("¡DERROTA!"):
+		push_error("Los resultados no indicaron que la partida se perdió")
+		quit(1)
+		return
+	if not game.get("fondo_resultados_skin").visible or game.get("fondo_resultados_skin").texture != textura_fallo:
+		push_error("El menú final de derrota no usó el fondo de la skin activa")
+		quit(1)
+		return
+	if game.get("centro_resultados").visible or not game.get("acciones_fallo_skin").visible:
+		push_error("El panel genérico se superpuso sobre el menú de derrota de la skin")
+		quit(1)
+		return
+	if not game.get("parche_continue_fallo").visible:
+		push_error("La opción Continue decorativa no se sustituyó por opciones accionables")
+		quit(1)
+		return
+	if game.get("btn_res_ranking").visible:
+		push_error("El menú de derrota no ocultó la acción ajena al flujo de fallo")
+		quit(1)
+		return
+	var estilo_reintentar = game.get("btn_fallo_skin_reintentar").get_theme_stylebox("normal")
+	var estilo_volver = game.get("btn_fallo_skin_volver").get_theme_stylebox("normal")
+	if (
+		not estilo_reintentar is StyleBoxTexture
+		or estilo_reintentar.texture != textura_reintentar
+		or not estilo_volver is StyleBoxTexture
+		or estilo_volver.texture != textura_volver
+	):
+		push_error("Los botones del menú de derrota no usaron la skin activa")
+		quit(1)
+		return
+
+	skin_manager.failsound = null
+	game.call("aplicar_configuracion_visual")
+	if player.stream != sonido_respaldo:
+		push_error("No se restauró el sonido de derrota de respaldo")
+		quit(1)
+		return
+
+	game.queue_free()
+	await process_frame
+	print("Derrota, animación y sonido de skin/respaldo: OK")
+	quit(0)

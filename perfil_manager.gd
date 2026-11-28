@@ -11,6 +11,7 @@ const RUTA_PERFILES = "user://perfiles.json"
 const DIR_FOTOS = "user://perfiles"
 const MAX_PERFILES = 16
 const TAM_FOTO = 256
+const VERSION_PUNTUACION: int = 2
 const EXT_FOTO = ["png", "jpg", "jpeg", "webp", "bmp"]
 
 var perfiles: Array = []
@@ -38,12 +39,13 @@ func cargar() -> void:
 	if typeof(json) != TYPE_DICTIONARY:
 		_crear_perfil_inicial()
 		return
+	var reiniciar_estadisticas = int(json.get("score_version", 0)) < VERSION_PUNTUACION
 	var lista = json.get("perfiles", [])
 	if typeof(lista) == TYPE_ARRAY:
 		for p in lista:
 			if typeof(p) != TYPE_DICTIONARY:
 				continue
-			var perfil := _normalizar(p)
+			var perfil := _normalizar(p, reiniciar_estadisticas)
 			if perfil["id"] != "":
 				perfiles.append(perfil)
 	id_activo = str(json.get("activo", ""))
@@ -51,13 +53,19 @@ func cargar() -> void:
 		_crear_perfil_inicial()
 	elif obtener_perfil(id_activo) == null:
 		id_activo = str(perfiles[0]["id"])
+	if reiniciar_estadisticas:
+		guardar()
 	perfiles_actualizados.emit()
 
 func guardar() -> void:
 	var f := FileAccess.open(RUTA_PERFILES, FileAccess.WRITE)
 	if f == null:
 		return
-	f.store_string(JSON.stringify({"activo": id_activo, "perfiles": perfiles}, "\t"))
+	f.store_string(JSON.stringify({
+		"score_version": VERSION_PUNTUACION,
+		"activo": id_activo,
+		"perfiles": perfiles
+	}, "\t"))
 	f.close()
 
 func _crear_perfil_inicial() -> void:
@@ -67,24 +75,25 @@ func _crear_perfil_inicial() -> void:
 	guardar()
 	perfiles_actualizados.emit()
 
-func _normalizar(p: Dictionary) -> Dictionary:
+func _normalizar(p: Dictionary, reiniciar_estadisticas: bool = false) -> Dictionary:
 	var id := str(p.get("id", ""))
 	if id == "":
 		id = _generar_id()
+	var e: Dictionary = p.get("estadisticas", {})
 	return {
 		"id": id,
 		"nombre": str(p.get("nombre", "Jugador")).strip_edges(),
 		"foto": str(p.get("foto", "")),
 		"creado": str(p.get("creado", Time.get_datetime_string_from_system(false, true))),
 		"estadisticas": {
-			"partidas_jugadas": int(p.get("estadisticas", {}).get("partidas_jugadas", 0)),
-			"tiempo_total_seg": float(p.get("estadisticas", {}).get("tiempo_total_seg", 0.0)),
-			"score_total": int(p.get("estadisticas", {}).get("score_total", 0)),
-			"mejor_combo_global": int(p.get("estadisticas", {}).get("mejor_combo_global", 0)),
-			"total_300": int(p.get("estadisticas", {}).get("total_300", 0)),
-			"total_100": int(p.get("estadisticas", {}).get("total_100", 0)),
-			"total_50": int(p.get("estadisticas", {}).get("total_50", 0)),
-			"total_miss": int(p.get("estadisticas", {}).get("total_miss", 0))
+			"partidas_jugadas": 0 if reiniciar_estadisticas else int(e.get("partidas_jugadas", 0)),
+			"tiempo_total_seg": 0.0 if reiniciar_estadisticas else float(e.get("tiempo_total_seg", 0.0)),
+			"score_total": 0 if reiniciar_estadisticas else int(e.get("score_total", 0)),
+			"mejor_combo_global": 0 if reiniciar_estadisticas else int(e.get("mejor_combo_global", 0)),
+			"total_300": 0 if reiniciar_estadisticas else int(e.get("total_300", 0)),
+			"total_100": 0 if reiniciar_estadisticas else int(e.get("total_100", 0)),
+			"total_50": 0 if reiniciar_estadisticas else int(e.get("total_50", 0)),
+			"total_miss": 0 if reiniciar_estadisticas else int(e.get("total_miss", 0))
 		}
 	}
 
