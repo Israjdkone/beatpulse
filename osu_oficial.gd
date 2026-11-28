@@ -17,6 +17,8 @@ const HEADERS_IMAGEN = [
 ]
 
 const URL_BUSCAR_BASE = "https://osu.direct/api/v2/search?mode=0&amount=40"
+const URL_BUSCAR_ALTERNATIVA = "https://api.nerinyan.moe/search?m=0&ps=40"
+const ESTADOS_BUSQUEDA_ALTERNATIVA = ["ranked", "all", "loved", "qualified", "pending", "graveyard"]
 const MIRRORS_DESCARGA = [
 	{"nombre": "osu.direct", "url": "https://osu.direct/api/d/%d"},
 	{"nombre": "catboy.best", "url": "https://catboy.best/d/%d"},
@@ -45,6 +47,7 @@ var ruta_descarga_actual: String = ""
 var nombre_descarga_actual: String = ""
 var set_id_descarga_actual: int = 0
 var indice_mirror_actual: int = 0
+var indice_mirror_busqueda: int = 0
 var descargando: bool = false
 
 var http_buscar: HTTPRequest
@@ -55,6 +58,9 @@ var _auto_http: HTTPRequest = null
 var _auto_set_id: int = 0
 var _auto_ruta: String = ""
 var _auto_mirror: int = 0
+var _auto_busqueda_alternativa: bool = false
+var _auto_artista: String = ""
+var _auto_nombre_mapa: String = ""
 var _auto_titulo: String = ""
 var _auto_activo: bool = false
 
@@ -77,7 +83,6 @@ func _ready():
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	visible = false
 	visibility_changed.connect(_on_visibilidad_cambiada)
-	get_tree().root.size_changed.connect(_ajustar_tamano)
 	
 	var usar_hilos = not OS.has_feature("web")
 	
@@ -103,15 +108,9 @@ func _ready():
 		trabajadores_img.append(trab)
 		
 	construir_ventana()
-	_ajustar_tamano()
-
-func _ajustar_tamano():
-	position = Vector2.ZERO
-	size = get_viewport_rect().size
 
 func _on_visibilidad_cambiada():
 	if visible:
-		_ajustar_tamano()
 		if caja_busqueda != null:
 			caja_busqueda.grab_focus()
 		if resultados_crudos.is_empty():
@@ -252,24 +251,35 @@ func _process(_delta: float):
 
 func buscar_mapas():
 	http_buscar.cancel_request()
+	indice_mirror_busqueda = 0
+	lbl_estado.text = "Buscando en osu.direct..."
+	_solicitar_busqueda()
+
+func _solicitar_busqueda():
 	var q = caja_busqueda.text.strip_edges()
 	var idx_est = opt_estado.selected if opt_estado != null else 0
-	var param_est = ESTADOS_BUSQUEDA[idx_est]["param"]
-	
-	var url = URL_BUSCAR_BASE
-	if q != "":
-		url += "&q=" + q.uri_encode()
-	if param_est != "":
-		url += "&status=" + param_est
-		
-	lbl_estado.text = "Buscando en osu.direct..."
+	var url: String
+	if indice_mirror_busqueda == 0:
+		url = URL_BUSCAR_BASE
+		var param_est = ESTADOS_BUSQUEDA[idx_est]["param"]
+		if q != "":
+			url += "&q=" + q.uri_encode()
+		if param_est != "":
+			url += "&status=" + param_est
+	else:
+		url = URL_BUSCAR_ALTERNATIVA
+		if q != "":
+			url += "&q=" + q.uri_encode()
+		var estado_alt = ESTADOS_BUSQUEDA_ALTERNATIVA[idx_est]
+		if estado_alt != "all":
+			url += "&s=" + estado_alt.uri_encode()
 	var err = http_buscar.request(url, HEADERS)
 	if err != OK:
-		lbl_estado.text = "No se pudo iniciar la búsqueda (error %d)" % err
+		_continuar_busqueda_alternativa(err, 0)
 
 func _on_busqueda_lista(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray):
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
-		lbl_estado.text = "Error en búsqueda (HTTP %d, res %d)" % [code, result]
+		_continuar_busqueda_alternativa(result, code)
 		return
 	var json = JSON.parse_string(body.get_string_from_utf8())
 	var lista: Array = []
@@ -280,9 +290,23 @@ func _on_busqueda_lista(result: int, code: int, _headers: PackedStringArray, bod
 			lista = json["beatmapsets"]
 		elif json.has("data") and typeof(json["data"]) == TYPE_ARRAY:
 			lista = json["data"]
-			
+	if lista.is_empty() and indice_mirror_busqueda == 0:
+		indice_mirror_busqueda = 1
+		lbl_estado.text = "osu.direct no devolvió resultados; probando NeriNyan..."
+		_solicitar_busqueda()
+		return
 	resultados_crudos = lista
 	_renderizar_resultados()
+	if indice_mirror_busqueda == 1 and not lista.is_empty():
+		lbl_estado.text += " (NeriNyan)"
+
+func _continuar_busqueda_alternativa(result: int, code: int):
+	if indice_mirror_busqueda == 0:
+		indice_mirror_busqueda = 1
+		lbl_estado.text = "osu.direct no respondió; probando NeriNyan..."
+		_solicitar_busqueda()
+	else:
+		lbl_estado.text = "Falló osu.direct y NeriNyan (HTTP %d, res %d). Revisa conexión, DNS o certificados." % [code, result]
 
 func _renderizar_resultados():
 	cola_portadas.clear()
@@ -514,28 +538,45 @@ func descargar_automatico(artista: String, titulo: String, version: String = "")
 	if _auto_activo:
 		return
 	_auto_activo = true
+	_auto_artista = artista
+	_auto_nombre_mapa = titulo
 	_auto_titulo = "%s - %s" % [artista, titulo]
 	_auto_set_id = 0
 	_auto_ruta = ""
 	_auto_mirror = 0
+	_auto_busqueda_alternativa = false
 	if _auto_http == null:
 		_auto_http = HTTPRequest.new()
 		_auto_http.timeout = 20.0
 		add_child(_auto_http)
+	if not _auto_http.request_completed.is_connected(_on_auto_busqueda):
 		_auto_http.request_completed.connect(_on_auto_busqueda)
-	
+	_solicitar_busqueda_automatica(artista, titulo)
+
+func _solicitar_busqueda_automatica(artista: String, titulo: String):
 	var q := ("%s %s" % [artista, titulo]).strip_edges()
 	if q == "":
 		q = titulo
 	var url := "https://osu.direct/api/v2/search?mode=0&amount=10&q=" + q.uri_encode()
+	if _auto_busqueda_alternativa:
+		url = "https://api.nerinyan.moe/search?m=0&s=all&ps=10&q=" + q.uri_encode()
 	var err := _auto_http.request(url, HEADERS)
 	if err != OK:
-		_terminar_auto(false, "No se pudo iniciar la búsqueda (error %d)" % err)
+		if not _intentar_busqueda_automatica_alternativa(artista, titulo):
+			_terminar_auto(false, "No se pudo iniciar la búsqueda (error %d)" % err)
+
+func _intentar_busqueda_automatica_alternativa(artista: String, titulo: String) -> bool:
+	if _auto_busqueda_alternativa:
+		return false
+	_auto_busqueda_alternativa = true
+	_solicitar_busqueda_automatica(artista, titulo)
+	return true
 
 
 func _on_auto_busqueda(result: int, code: int, _h: PackedStringArray, body: PackedByteArray) -> void:
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
-		_terminar_auto(false, "Búsqueda falló (HTTP %d)" % code)
+		if not _intentar_busqueda_automatica_alternativa(_auto_artista, _auto_nombre_mapa):
+			_terminar_auto(false, "Falló la búsqueda en osu.direct y NeriNyan (HTTP %d, res %d)" % [code, result])
 		return
 	var json = JSON.parse_string(body.get_string_from_utf8())
 	var lista: Array = []
@@ -547,7 +588,8 @@ func _on_auto_busqueda(result: int, code: int, _h: PackedStringArray, body: Pack
 		elif json.has("data") and typeof(json["data"]) == TYPE_ARRAY:
 			lista = json["data"]
 	if lista.is_empty():
-		_terminar_auto(false, "No se encontró el mapa en osu.direct")
+		if not _intentar_busqueda_automatica_alternativa(_auto_artista, _auto_nombre_mapa):
+			_terminar_auto(false, "No se encontró el mapa en osu.direct ni en NeriNyan")
 		return
 	
 	var mejor_id := 0
@@ -572,7 +614,8 @@ func _on_auto_busqueda(result: int, code: int, _h: PackedStringArray, body: Pack
 			mejor_id = sid
 	
 	if mejor_id <= 0:
-		_terminar_auto(false, "No se encontró el mapa en osu.direct")
+		if not _intentar_busqueda_automatica_alternativa(_auto_artista, _auto_nombre_mapa):
+			_terminar_auto(false, "No se encontró el mapa en osu.direct ni en NeriNyan")
 		return
 	
 	_auto_set_id = mejor_id
@@ -594,10 +637,12 @@ func _intentar_auto_descarga() -> void:
 	
 	if _auto_http == null:
 		_auto_http = HTTPRequest.new()
-		_auto_http.timeout = 60.0
 		add_child(_auto_http)
-	_auto_http.request_completed.disconnect(_on_auto_busqueda)
-	_auto_http.request_completed.connect(_on_auto_descarga)
+	_auto_http.timeout = 60.0
+	if _auto_http.request_completed.is_connected(_on_auto_busqueda):
+		_auto_http.request_completed.disconnect(_on_auto_busqueda)
+	if not _auto_http.request_completed.is_connected(_on_auto_descarga):
+		_auto_http.request_completed.connect(_on_auto_descarga)
 	_auto_http.download_file = _auto_ruta
 	var url: String = MIRRORS_DESCARGA[_auto_mirror]["url"] % _auto_set_id
 	var err := _auto_http.request(url, HEADERS_DESCARGA)

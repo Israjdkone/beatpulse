@@ -27,6 +27,7 @@ var punteros: Dictionary = {}
 var _contador_t: int = 0
 var _mouse_presionado: bool = false
 var _mouse_pos: Vector2 = Vector2.ZERO
+var _botones_mouse_presionados: Dictionary = {}
 var _teclas_presionadas: Dictionary = {}
 
 func _enter_tree():
@@ -39,11 +40,14 @@ func _exit_tree():
 func configurar_jugadores(lista: Array):
 	jugadores = lista
 	punteros.clear()
+	_botones_mouse_presionados.clear()
+	_mouse_presionado = false
 	_teclas_presionadas.clear()
 
 func limpiar():
 	jugadores.clear()
 	punteros.clear()
+	_botones_mouse_presionados.clear()
 	_teclas_presionadas.clear()
 	_mouse_presionado = false
 
@@ -81,8 +85,13 @@ func _input(event):
 			punteros[event.index]["pos"] = event.position
 			punteros[event.index]["t"] = _contador_t
 			toque_movido.emit(event.index, event.position)
-	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-		_mouse_presionado = event.pressed
+	elif event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+		var habia_puntero_mouse = punteros.has(PUNTERO_MOUSE)
+		if event.pressed:
+			_botones_mouse_presionados[event.button_index] = true
+		else:
+			_botones_mouse_presionados.erase(event.button_index)
+		_mouse_presionado = not _botones_mouse_presionados.is_empty()
 		_mouse_pos = event.position
 		if event.pressed:
 			var jid = jugador_de_punto(event.position)
@@ -90,10 +99,15 @@ func _input(event):
 				return
 			_contador_t += 1
 			punteros[PUNTERO_MOUSE] = {"pos": event.position, "jugador": jid, "presionado": true, "t": _contador_t}
-			toque_iniciado.emit(PUNTERO_MOUSE, event.position)
-		else:
+			if not habia_puntero_mouse:
+				toque_iniciado.emit(PUNTERO_MOUSE, event.position)
+		elif not _mouse_presionado:
 			punteros.erase(PUNTERO_MOUSE)
 			toque_terminado.emit(PUNTERO_MOUSE)
+		elif punteros.has(PUNTERO_MOUSE):
+			_contador_t += 1
+			punteros[PUNTERO_MOUSE]["pos"] = event.position
+			punteros[PUNTERO_MOUSE]["t"] = _contador_t
 	elif event is InputEventMouseMotion:
 		_mouse_pos = event.position
 		if punteros.has(PUNTERO_MOUSE):

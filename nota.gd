@@ -370,14 +370,18 @@ func obtener_posicion_slider_progreso(progreso: float) -> Vector2:
 func esta_presionando() -> bool:
 	if dedo_activo != -1:
 		return true
+	var sm = SkinManager.instancia
+	var tecla_1 = sm.tecla_juego_1 if sm != null else KEY_Z
+	var tecla_2 = sm.tecla_juego_2 if sm != null else KEY_X
 	var e = EntradaMgr.instancia
 	if e == null:
-		return Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_Z) or Input.is_key_pressed(KEY_X)
+		return Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or Input.is_key_pressed(tecla_1) or Input.is_key_pressed(tecla_2)
 	return e.presionando(jugador) or (
 		jugador == 0 and (
 			Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
-			or Input.is_key_pressed(KEY_Z)
-			or Input.is_key_pressed(KEY_X)
+			or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+			or Input.is_key_pressed(tecla_1)
+			or Input.is_key_pressed(tecla_2)
 		)
 	)
 
@@ -386,8 +390,6 @@ func obtener_puntero_global() -> Vector2:
 		return pos_dedo
 	var e = EntradaMgr.instancia
 	if e == null:
-		return get_global_mouse_position()
-	if jugador == 0 and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 		return get_global_mouse_position()
 	return _posicion_evento_en_canvas(e.posicion(jugador))
 
@@ -521,7 +523,7 @@ func _input(event):
 					return
 			elif e.jugador_de_punto(event.position) != jugador:
 				return
-		var pos_ev = get_global_mouse_position() if event is InputEventMouseButton else _posicion_evento_en_canvas(event.position)
+		var pos_ev = _posicion_evento_en_canvas(event.position)
 		if es_spinner and tiempo_actual >= tiempo_objetivo:
 			dedo_activo = idx
 			pos_dedo = pos_ev
@@ -540,11 +542,11 @@ func _input(event):
 	var pos_toque = Vector2.ZERO
 	var indice_dedo = -1
 	
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+	if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
 		if e.jugador_de_punto(event.position) != jugador:
 			return
 		toco = true
-		pos_toque = get_global_mouse_position()
+		pos_toque = _posicion_evento_en_canvas(event.position)
 		indice_dedo = -1
 	elif event is InputEventScreenTouch and event.pressed:
 		if e.jugador_de_punto(event.position) != jugador:

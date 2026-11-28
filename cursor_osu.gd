@@ -111,7 +111,10 @@ func _esta_presionando() -> bool:
 	var e = EntradaMgr.instancia
 	if e != null:
 		return e.hay_presion()
-	return Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_Z) or Input.is_key_pressed(KEY_X)
+	var sm = SkinManager.instancia
+	var tecla_1 = sm.tecla_juego_1 if sm != null else KEY_Z
+	var tecla_2 = sm.tecla_juego_2 if sm != null else KEY_X
+	return Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or Input.is_key_pressed(tecla_1) or Input.is_key_pressed(tecla_2)
 
 func _on_dibujar():
 	if pausado:

@@ -22,6 +22,8 @@ var mostrar_videos: bool = true
 var pantalla_completa: bool = false
 var volumen_musica: float = 0.85
 var volumen_efectos: float = 0.85
+var tecla_juego_1: int = KEY_Z
+var tecla_juego_2: int = KEY_X
 
 # --- Datos de la skin cargada ---
 var es_skin_personalizada: bool = false
@@ -69,6 +71,12 @@ func cargar_config():
 		pantalla_completa = bool(cfg.get_value("graficos", "pantalla_completa", false))
 		volumen_musica = clamp(float(cfg.get_value("audio", "volumen_musica", 0.85)), 0.0, 1.0)
 		volumen_efectos = clamp(float(cfg.get_value("audio", "volumen_efectos", 0.85)), 0.0, 1.0)
+		tecla_juego_1 = int(cfg.get_value("controles", "tecla_juego_1", KEY_Z))
+		tecla_juego_2 = int(cfg.get_value("controles", "tecla_juego_2", KEY_X))
+		if tecla_juego_1 == KEY_NONE or tecla_juego_1 == KEY_ESCAPE:
+			tecla_juego_1 = KEY_Z
+		if tecla_juego_2 == KEY_NONE or tecla_juego_2 == KEY_ESCAPE or tecla_juego_2 == tecla_juego_1:
+			tecla_juego_2 = KEY_X if tecla_juego_1 != KEY_X else KEY_Z
 	aplicar_modo_pantalla()
 
 func guardar_config():
@@ -85,6 +93,8 @@ func guardar_config():
 	cfg.set_value("graficos", "pantalla_completa", pantalla_completa)
 	cfg.set_value("audio", "volumen_musica", volumen_musica)
 	cfg.set_value("audio", "volumen_efectos", volumen_efectos)
+	cfg.set_value("controles", "tecla_juego_1", tecla_juego_1)
+	cfg.set_value("controles", "tecla_juego_2", tecla_juego_2)
 	cfg.save(RUTA_CONFIG)
 	aplicar_modo_pantalla()
 	config_cambiada.emit()

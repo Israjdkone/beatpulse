@@ -79,6 +79,10 @@ var lbl_titulo_sel: Label
 var lbl_info_sel: Label
 var lbl_skin_menu: Label
 var lbl_logo_titulo: Label
+var btn_tecla_juego_1: Button
+var btn_tecla_juego_2: Button
+var lbl_estado_teclas: Label
+var indice_tecla_captura: int = -1
 var boton_jugar: Button
 var lista_canciones_vbox: VBoxContainer
 var dialogo_archivo: FileDialog
@@ -221,7 +225,10 @@ func configurar_jugadores_locales(_cantidad: int = 1):
 	modo_local = false
 	jugadores_locales = 1
 	if entrada != null:
-		entrada.configurar_jugadores([{"id": 0, "teclas": EntradaMgr.TECLAS_J1, "zona": Rect2()}])
+		var teclas_j1: Array[int] = [EntradaMgr.TECLAS_J1[0], EntradaMgr.TECLAS_J1[1]]
+		if skin_manager != null:
+			teclas_j1 = [skin_manager.tecla_juego_1, skin_manager.tecla_juego_2]
+		entrada.configurar_jugadores([{"id": 0, "teclas": teclas_j1, "zona": Rect2()}])
 	if panel_hud_mj != null:
 		panel_hud_mj.visible = false
 
@@ -681,7 +688,10 @@ func construir_panel_opciones():
 	
 	var btn_cerrar = Button.new()
 	btn_cerrar.text = "Cerrar (Esc)"
-	btn_cerrar.pressed.connect(func(): panel_opciones.visible = false)
+	btn_cerrar.pressed.connect(func():
+		_cancelar_captura_tecla()
+		panel_opciones.visible = false
+	)
 	barra_sup.add_child(btn_cerrar)
 	
 	var scroll = ScrollContainer.new()
@@ -692,6 +702,18 @@ func construir_panel_opciones():
 	lista.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lista.add_theme_constant_override("separation", 12)
 	scroll.add_child(lista)
+
+	var lbl_sec_controles = Label.new()
+	lbl_sec_controles.text = "Controles"
+	lbl_sec_controles.modulate = Color(0.45, 0.88, 1.0)
+	lista.add_child(lbl_sec_controles)
+	btn_tecla_juego_1 = _crear_fila_tecla(lista, "Tecla 1", skin_manager.tecla_juego_1, 0)
+	btn_tecla_juego_2 = _crear_fila_tecla(lista, "Tecla 2", skin_manager.tecla_juego_2, 1)
+	lbl_estado_teclas = Label.new()
+	lbl_estado_teclas.text = "Asigna las teclas de golpe como en osu!."
+	lbl_estado_teclas.modulate = Color(0.75, 0.82, 0.92)
+	lista.add_child(lbl_estado_teclas)
+	lista.add_child(HSeparator.new())
 	
 	# --- Sección Skin ---
 	var lbl_sec_skin = Label.new()
@@ -798,6 +820,52 @@ func construir_panel_opciones():
 		skin_manager.volumen_efectos = v
 		skin_manager.guardar_config()
 	)
+
+func _crear_fila_tecla(padre: VBoxContainer, etiqueta: String, tecla: int, indice: int) -> Button:
+	var fila = HBoxContainer.new()
+	fila.add_theme_constant_override("separation", 12)
+	padre.add_child(fila)
+	var lbl = Label.new()
+	lbl.text = etiqueta
+	lbl.custom_minimum_size = Vector2(190, 0)
+	fila.add_child(lbl)
+	var boton = Button.new()
+	boton.text = OS.get_keycode_string(tecla)
+	boton.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	boton.custom_minimum_size = Vector2(180, 36)
+	boton.pressed.connect(_iniciar_captura_tecla.bind(indice))
+	fila.add_child(boton)
+	return boton
+
+func _actualizar_botones_teclas():
+	if btn_tecla_juego_1 != null:
+		btn_tecla_juego_1.text = "Presiona una tecla..." if indice_tecla_captura == 0 else OS.get_keycode_string(skin_manager.tecla_juego_1)
+	if btn_tecla_juego_2 != null:
+		btn_tecla_juego_2.text = "Presiona una tecla..." if indice_tecla_captura == 1 else OS.get_keycode_string(skin_manager.tecla_juego_2)
+
+func _iniciar_captura_tecla(indice: int):
+	indice_tecla_captura = indice
+	if lbl_estado_teclas != null:
+		lbl_estado_teclas.text = "Pulsa la nueva tecla (Esc para cancelar)."
+		lbl_estado_teclas.modulate = Color(0.75, 0.82, 0.92)
+	_actualizar_botones_teclas()
+
+func _cancelar_captura_tecla():
+	indice_tecla_captura = -1
+	_actualizar_botones_teclas()
+
+func _guardar_tecla_capturada(tecla: int):
+	if indice_tecla_captura == 0:
+		skin_manager.tecla_juego_1 = tecla
+	else:
+		skin_manager.tecla_juego_2 = tecla
+	skin_manager.guardar_config()
+	configurar_jugadores_locales()
+	indice_tecla_captura = -1
+	_actualizar_botones_teclas()
+	if lbl_estado_teclas != null:
+		lbl_estado_teclas.text = "Controles guardados."
+		lbl_estado_teclas.modulate = Color(0.45, 0.88, 1.0)
 
 func _agregar_slider_opcion(padre: VBoxContainer, texto: String, v_min: float, v_max: float, paso: float, inicial: float, formateador: Callable, al_cambiar: Callable):
 	var fila = HBoxContainer.new()
@@ -2640,6 +2708,31 @@ func terminar_partida():
 		red.enviar_puntaje(puntuacion, max_combo, acc)
 		if red.es_host:
 			red.finalizar_partida()
+
+func _input(event):
+	if indice_tecla_captura < 0:
+		return
+	if panel_opciones == null or not panel_opciones.visible:
+		_cancelar_captura_tecla()
+		return
+	if not event is InputEventKey or not event.pressed or event.echo:
+		return
+	var tecla = event.keycode if event.keycode != KEY_NONE else event.physical_keycode
+	if tecla == KEY_ESCAPE:
+		_cancelar_captura_tecla()
+		get_viewport().set_input_as_handled()
+		return
+	if tecla == KEY_NONE:
+		return
+	var otra_tecla = skin_manager.tecla_juego_2 if indice_tecla_captura == 0 else skin_manager.tecla_juego_1
+	if tecla == otra_tecla:
+		if lbl_estado_teclas != null:
+			lbl_estado_teclas.text = "Esa tecla ya está asignada."
+			lbl_estado_teclas.modulate = Color(1.0, 0.55, 0.4)
+		get_viewport().set_input_as_handled()
+		return
+	_guardar_tecla_capturada(tecla)
+	get_viewport().set_input_as_handled()
 
 func _unhandled_input(event):
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
