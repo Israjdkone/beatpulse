@@ -19,6 +19,7 @@ var expandir_cursor: bool = true
 var mostrar_fps: bool = true
 var mostrar_borde_campo: bool = true
 var mostrar_videos: bool = true
+var permitir_skip_intro: bool = true
 var pantalla_completa: bool = false
 var volumen_musica: float = 0.85
 var volumen_efectos: float = 0.85
@@ -70,6 +71,7 @@ func cargar_config():
 		mostrar_fps = bool(cfg.get_value("graficos", "mostrar_fps", true))
 		mostrar_borde_campo = bool(cfg.get_value("graficos", "mostrar_borde_campo", true))
 		mostrar_videos = bool(cfg.get_value("graficos", "mostrar_videos", true))
+		permitir_skip_intro = bool(cfg.get_value("general", "permitir_skip_intro", true))
 		pantalla_completa = bool(cfg.get_value("graficos", "pantalla_completa", false))
 		volumen_musica = clamp(float(cfg.get_value("audio", "volumen_musica", 0.85)), 0.0, 1.0)
 		volumen_efectos = clamp(float(cfg.get_value("audio", "volumen_efectos", 0.85)), 0.0, 1.0)
@@ -101,6 +103,7 @@ func guardar_config():
 	cfg.set_value("graficos", "mostrar_borde_campo", mostrar_borde_campo)
 	cfg.set_value("graficos", "mostrar_videos", mostrar_videos)
 	cfg.set_value("graficos", "pantalla_completa", pantalla_completa)
+	cfg.set_value("general", "permitir_skip_intro", permitir_skip_intro)
 	cfg.set_value("audio", "volumen_musica", volumen_musica)
 	cfg.set_value("audio", "volumen_efectos", volumen_efectos)
 	cfg.set_value("audio", "offset_global_ms", offset_global_ms)

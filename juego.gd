@@ -6,6 +6,7 @@ const VideoMgr = preload("res://video_manager.gd")
 const EntradaMgr = preload("res://entrada_juego.gd")
 const NetMgr = preload("res://net_manager.gd")
 const PerfilMgr = preload("res://perfil_manager.gd")
+const TIEMPO_MINIMO_SKIP_INTRO: float = 1.0
 
 @export_global_file("*.osz") var archivo_osz: String = ""
 
@@ -15,6 +16,7 @@ var margen_campo: Vector2 = Vector2.ZERO
 var radio_escalado: float = 36.0
 var tiempo_preempt: float = 1.0
 var lead_in_mapa: float = 2.0
+var tiempo_primer_objeto: float = 0.0
 var rect_campo: Rect2 = Rect2()
 var contenedor_notas: Node2D
 var fondo_sprite: Sprite2D
@@ -87,6 +89,7 @@ var panel_resultados: Control
 var panel_ranking: Control
 var panel_selector: Control
 var btn_volver: Button
+var btn_saltar_intro: Button
 var lbl_fps: Label
 var lbl_preparate: Label
 var lbl_titulo_sel: Label
@@ -353,6 +356,18 @@ func crear_interfaz_osu():
 	lbl_preparate.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	lbl_preparate.visible = false
 	capa_ui.add_child(lbl_preparate)
+
+	btn_saltar_intro = Button.new()
+	btn_saltar_intro.text = "Saltar intro  [Espacio]"
+	btn_saltar_intro.z_index = 20
+	btn_saltar_intro.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	btn_saltar_intro.offset_left = -100
+	btn_saltar_intro.offset_top = -112
+	btn_saltar_intro.offset_right = 100
+	btn_saltar_intro.offset_bottom = -68
+	btn_saltar_intro.visible = false
+	btn_saltar_intro.pressed.connect(_saltar_intro)
+	capa_ui.add_child(btn_saltar_intro)
 	
 	lbl_estado_video = Label.new()
 	lbl_estado_video.text = ""
@@ -791,7 +806,20 @@ func construir_panel_opciones():
 	)
 	
 	lista.add_child(HSeparator.new())
-	
+
+	var lbl_sec_juego = Label.new()
+	lbl_sec_juego.text = "Jugabilidad"
+	lbl_sec_juego.modulate = Color(0.45, 0.88, 1.0)
+	lista.add_child(lbl_sec_juego)
+	_agregar_toggle_opcion(lista, "Permitir saltar intros largas (Espacio)", skin_manager.permitir_skip_intro, func(on: bool):
+		skin_manager.permitir_skip_intro = on
+		skin_manager.guardar_config()
+		if btn_saltar_intro != null:
+			btn_saltar_intro.visible = _puede_saltar_intro()
+	)
+
+	lista.add_child(HSeparator.new())
+
 	# --- Sección Gráficos ---
 	var lbl_sec_graf = Label.new()
 	lbl_sec_graf.text = "Gráficos"
@@ -1687,10 +1715,44 @@ func alternar_pausa():
 	else:
 		_pausar_juego()
 
+func _puede_saltar_intro() -> bool:
+	if not jugando or pausa_activa or musica_iniciada or tiempo_primer_objeto <= 0.0:
+		return false
+	if skin_manager == null or not skin_manager.permitir_skip_intro:
+		return false
+	if $AudioStreamPlayer.stream == null or (red != null and red.activo()):
+		return false
+	var offset_seg = (skin_manager.offset_global_ms - offset_mapa_actual_ms) / 1000.0
+	return tiempo_primer_objeto - offset_seg > TIEMPO_MINIMO_SKIP_INTRO
+
+func _tiempo_audio_salto_intro() -> float:
+	var offset_seg = (skin_manager.offset_global_ms - offset_mapa_actual_ms) / 1000.0
+	return maxf(0.0, tiempo_primer_objeto - TIEMPO_MINIMO_SKIP_INTRO - offset_seg)
+
+func _saltar_intro() -> void:
+	if not _puede_saltar_intro():
+		return
+	var tiempo_salto := _tiempo_audio_salto_intro()
+	$AudioStreamPlayer.stop()
+	$AudioStreamPlayer.play(tiempo_salto)
+	musica_iniciada = true
+	tiempo_espera = 0.0
+	lbl_preparate.visible = false
+	btn_saltar_intro.visible = false
+	tiempo_jugado_seg = maxf(0.0, tiempo_salto + (skin_manager.offset_global_ms - offset_mapa_actual_ms) / 1000.0)
+	if video_activo:
+		var reproductor_video = video_player_nativo if video_es_nativo else video_player
+		if reproductor_video != null and reproductor_video.stream != null:
+			reproductor_video.stop()
+			reproductor_video.play()
+			reproductor_video.stream_position = clampf(tiempo_salto, 0.0, reproductor_video.get_stream_length())
+
 func _pausar_juego(automatico_por_foco: bool = false):
 	if not jugando or partida_terminada or pausa_activa:
 		return
 	pausa_activa = true
+	if btn_saltar_intro != null:
+		btn_saltar_intro.visible = false
 	pausa_por_foco = automatico_por_foco
 	entrada.establecer_bloqueada(true)
 	audio_reproduciendose_antes_pausa = $AudioStreamPlayer.playing
@@ -2895,6 +2957,7 @@ func _on_jugar_presionado():
 	lbl_preparate.visible = true
 	lbl_preparate.modulate.a = 1.0
 	jugando = true
+	btn_saltar_intro.visible = _puede_saltar_intro()
 	if video_activo:
 		var vp_rep = video_player_nativo if video_es_nativo else video_player
 		if vp_rep != null and vp_rep.stream != null:
@@ -2910,6 +2973,7 @@ func volver_al_menu():
 	
 	jugando = false
 	musica_iniciada = false
+	btn_saltar_intro.visible = false
 	_mj_mapa_ya_cargado = false
 	detener_video()
 	tiempo_espera = 0.0
@@ -2926,6 +2990,9 @@ func volver_al_menu():
 
 func limpiar_partida():
 	notas_pendientes.clear()
+	tiempo_primer_objeto = 0.0
+	if btn_saltar_intro != null:
+		btn_saltar_intro.visible = false
 	combo_actual = 0
 	max_combo = 0
 	puntuacion = 0
@@ -2962,6 +3029,8 @@ func terminar_partida():
 		hud_juego.visible = false
 	if lbl_preparate != null:
 		lbl_preparate.visible = false
+	if btn_saltar_intro != null:
+		btn_saltar_intro.visible = false
 	if btn_volver != null:
 		btn_volver.visible = false
 	for hijo in contenedor_notas.get_children():
@@ -3046,7 +3115,12 @@ func _input(event):
 	get_viewport().set_input_as_handled()
 
 func _unhandled_input(event):
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+	if not event is InputEventKey or not event.pressed or event.echo:
+		return
+	if event.keycode == KEY_SPACE and _puede_saltar_intro():
+		_saltar_intro()
+		get_viewport().set_input_as_handled()
+	elif event.keycode == KEY_ESCAPE:
 		_manejar_atras()
 		get_viewport().set_input_as_handled()
 
@@ -3096,6 +3170,7 @@ func _draw():
 		draw_rect(rect_campo, Color(1, 1, 1, 0.18), false, 2.0)
 
 func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String):
+	tiempo_primer_objeto = 0.0
 	var zip = ZIPReader.new()
 	if zip.open(ruta) != OK:
 		return
@@ -3108,6 +3183,7 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String):
 	var timing_points = []
 	var num_combo: int = 1
 	var idx_color: int = 0
+	tiempo_primer_objeto = -1.0
 	lead_in_mapa = 2.0
 	
 	for linea_cruda in texto_osu.split("\n"):
@@ -3140,6 +3216,8 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String):
 				var x = float(partes[0])
 				var y = float(partes[1])
 				var tiempo_seg = float(partes[2]) / 1000.0
+				if tiempo_primer_objeto < 0.0 or tiempo_seg < tiempo_primer_objeto:
+					tiempo_primer_objeto = tiempo_seg
 				var tipo = int(partes[3])
 				if (tipo & 4) != 0:
 					num_combo = 1
@@ -3190,6 +3268,8 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String):
 					"es_spinner": es_spinner, "dur_spinner": dur_spinner
 				})
 	zip.close()
+	if tiempo_primer_objeto < 0.0:
+		tiempo_primer_objeto = 0.0
 	radio_escalado = (54.4 - 4.48 * cs) * escala_campo
 	total_objetos_mapa = notas_pendientes.size()
 	tiempo_fin_mapa = 0.0
@@ -3443,6 +3523,8 @@ func _process(delta):
 		return
 	
 	if not jugando:
+		if btn_saltar_intro != null:
+			btn_saltar_intro.visible = false
 		if panel_menu_principal != null and panel_menu_principal.visible and lbl_logo_titulo != null:
 			var pulso = 0.88 + 0.12 * sin(Time.get_ticks_msec() * 0.004)
 			lbl_logo_titulo.modulate = Color(0.45 * pulso, 0.88 * pulso, 1.0)
@@ -3455,6 +3537,7 @@ func _process(delta):
 		
 	var tiempo: float = 0.0
 	if not musica_iniciada:
+		btn_saltar_intro.visible = _puede_saltar_intro()
 		tiempo_espera -= delta
 		lbl_preparate.visible = true
 		if tiempo_espera > 0.0:
@@ -3465,6 +3548,7 @@ func _process(delta):
 		if tiempo_espera <= 0.0:
 			musica_iniciada = true
 			lbl_preparate.visible = false
+			btn_saltar_intro.visible = false
 			$AudioStreamPlayer.play(0.0)
 			tiempo = 0.0
 		else:
