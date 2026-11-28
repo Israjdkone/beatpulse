@@ -133,12 +133,51 @@ func hostear(puerto: int = PUERTO_DEFECTO) -> bool:
 	return true
 
 
-func unirse(ip: String, puerto: int = PUERTO_DEFECTO) -> bool:
+func _parsear_endpoint(entrada: String, puerto_defecto: int) -> Dictionary:
+	var host := entrada.strip_edges()
+	var puerto := puerto_defecto
+	if host.begins_with("tcp://"):
+		host = host.substr(6)
+
+	if host.begins_with("["):
+		var cierre := host.find("]")
+		if cierre < 0:
+			return {"valido": false, "error": "La dirección IPv6 debe cerrar con ]"}
+		var resto := host.substr(cierre + 1)
+		host = host.substr(1, cierre - 1)
+		if resto != "":
+			if not resto.begins_with(":") or not resto.substr(1).is_valid_int():
+				return {"valido": false, "error": "Puerto inválido en la dirección"}
+			puerto = int(resto.substr(1))
+	elif host.find(":") == host.rfind(":") and host.find(":") >= 0:
+		var separador := host.rfind(":")
+		var puerto_texto := host.substr(separador + 1)
+		if not puerto_texto.is_valid_int():
+			return {"valido": false, "error": "Usa el formato host:puerto para el túnel"}
+		host = host.substr(0, separador)
+		puerto = int(puerto_texto)
+
+	if host.is_empty():
+		return {"valido": false, "error": "Escribe el host o la IP del servidor"}
+	if puerto < 1 or puerto > 65535:
+		return {"valido": false, "error": "El puerto debe estar entre 1 y 65535"}
+	return {"valido": true, "host": host, "puerto": puerto}
+
+
+func unirse(direccion: String, puerto: int = PUERTO_DEFECTO) -> bool:
 	desconectar()
+	var endpoint := _parsear_endpoint(direccion, puerto)
+	if not endpoint["valido"]:
+		error_ultimo = str(endpoint["error"])
+		estado_cambiado.emit()
+		return false
+
+	var host := str(endpoint["host"])
+	var puerto_final := int(endpoint["puerto"])
 	_cliente = StreamPeerTCP.new()
-	var err := _cliente.connect_to_host(ip.strip_edges(), puerto)
+	var err := _cliente.connect_to_host(host, puerto_final)
 	if err != OK:
-		error_ultimo = "No se pudo conectar a %s:%d (error %d)" % [ip, puerto, err]
+		error_ultimo = "No se pudo conectar a %s:%d (error %d)" % [host, puerto_final, err]
 		_cliente = null
 		estado = Estado.DESCONECTADO
 		estado_cambiado.emit()

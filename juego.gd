@@ -2370,7 +2370,7 @@ func construir_panel_multijugador():
 	
 	# --- LAN ---
 	var lbl_lan = Label.new()
-	lbl_lan.text = "Red local (LAN)"
+	lbl_lan.text = "Multijugador (LAN o túnel TCP)"
 	lbl_lan.modulate = Color(0.45, 0.88, 1.0)
 	vbox.add_child(lbl_lan)
 
@@ -2391,10 +2391,17 @@ func construir_panel_multijugador():
 	fila_mapa.add_child(btn_mj_elegir_mapa)
 	
 	lbl_mj_ip = Label.new()
-	lbl_mj_ip.text = "Tu IP: %s" % NetMgr.ip_local()
+	lbl_mj_ip.text = "Host local: %s" % NetMgr.ip_local()
 	lbl_mj_ip.add_theme_font_size_override("font_size", 14)
 	lbl_mj_ip.modulate = Color(0.75, 0.85, 1.0)
 	vbox.add_child(lbl_mj_ip)
+
+	var lbl_mj_ayuda = Label.new()
+	lbl_mj_ayuda.text = "Por internet: el anfitrión debe tunelizar TCP al puerto 27015. El invitado escribe host:puerto público."
+	lbl_mj_ayuda.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_mj_ayuda.add_theme_font_size_override("font_size", 13)
+	lbl_mj_ayuda.modulate = Color(0.72, 0.78, 0.88)
+	vbox.add_child(lbl_mj_ayuda)
 	
 	var fila_lan = HBoxContainer.new()
 	fila_lan.add_theme_constant_override("separation", 10)
@@ -2408,7 +2415,7 @@ func construir_panel_multijugador():
 	fila_lan.add_child(btn_mj_host)
 	
 	campo_mj_ip = LineEdit.new()
-	campo_mj_ip.placeholder_text = "IP del host (ej. 192.168.1.10)"
+	campo_mj_ip.placeholder_text = "IP local o túnel (host:puerto)"
 	campo_mj_ip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	campo_mj_ip.custom_minimum_size = Vector2(0, 42)
 	fila_lan.add_child(campo_mj_ip)
@@ -2474,14 +2481,14 @@ func _refrescar_panel_multijugador():
 	if red == null:
 		return
 	if lbl_mj_ip != null:
-		lbl_mj_ip.text = "Tu IP: %s   ·   Puerto: %d" % [NetMgr.ip_local(), NetMgr.PUERTO_DEFECTO]
+		lbl_mj_ip.text = "Host local: %s   ·   Puerto interno: %d" % [NetMgr.ip_local(), NetMgr.PUERTO_DEFECTO]
 	
 	match red.estado:
 		NetMgr.Estado.DESCONECTADO:
 			lbl_mj_estado.text = "Sin conexión" + ("" if red.error_ultimo == "" else "  ·  " + red.error_ultimo)
 			lbl_mj_estado.modulate = Color(0.75, 0.8, 0.9)
 		NetMgr.Estado.HOSTEANDO:
-			lbl_mj_estado.text = "Sala creada. Comparte tu IP: %s" % NetMgr.ip_local()
+			lbl_mj_estado.text = "Sala creada. En LAN comparte tu IP; por túnel, comparte host:puerto público."
 			lbl_mj_estado.modulate = Color(0.4, 1.0, 0.6)
 		NetMgr.Estado.CONECTANDO:
 			lbl_mj_estado.text = "Conectando..."
@@ -2582,7 +2589,7 @@ func _on_mj_unir():
 		return
 	var ip = campo_mj_ip.text.strip_edges()
 	if ip == "":
-		lbl_mj_estado.text = "Escribe la IP del anfitrión para unirte."
+		lbl_mj_estado.text = "Escribe la IP o la dirección del túnel (host:puerto)."
 		lbl_mj_estado.modulate = Color(1.0, 0.5, 0.4)
 		campo_mj_ip.grab_focus()
 		return
