@@ -166,33 +166,21 @@ func _ready():
 		add_child(grupo_slider)
 		
 		cuerpo_slider = Node2D.new()
-		cuerpo_slider.draw.connect(_on_dibujar_cuerpo_slider)
 		grupo_slider.add_child(cuerpo_slider)
-		_dibujar_cuerpo_una_vez()
+		cuerpo_slider.add_child(_crear_trazo_slider(radio * 2.0, col_slider_borde))
+		cuerpo_slider.add_child(_crear_trazo_slider(radio * 1.72, col_slider_relleno.darkened(0.22)))
+		cuerpo_slider.add_child(_crear_trazo_slider(radio * 1.12, col_slider_relleno.lightened(0.10)))
 
-func _dibujar_trazo_slider(rad: float, col: Color):
-	for i in range(puntos_slider.size()):
-		cuerpo_slider.draw_circle(puntos_slider[i], rad, col)
-		if i > 0:
-			var p0 = puntos_slider[i - 1]
-			var p1 = puntos_slider[i]
-			var diff = p1 - p0
-			var len_seg = diff.length()
-			if len_seg > 0.001:
-				var n = Vector2(-diff.y, diff.x) / len_seg * rad
-				cuerpo_slider.draw_colored_polygon(PackedVector2Array([p0 + n, p1 + n, p1 - n, p0 - n]), col)
-
-func _on_dibujar_cuerpo_slider():
-	if puntos_slider.size() < 2:
-		return
-	_dibujar_trazo_slider(radio, col_slider_borde)
-	_dibujar_trazo_slider(radio * 0.86, col_slider_relleno.darkened(0.22))
-	_dibujar_trazo_slider(radio * 0.56, col_slider_relleno.lightened(0.10))
-
-func _dibujar_cuerpo_una_vez():
-	if cuerpo_slider == null:
-		return
-	cuerpo_slider.queue_redraw()
+func _crear_trazo_slider(ancho: float, color: Color) -> Line2D:
+	var linea = Line2D.new()
+	linea.points = puntos_slider
+	linea.width = ancho
+	linea.default_color = color
+	linea.antialiased = true
+	linea.joint_mode = Line2D.LINE_JOINT_ROUND
+	linea.begin_cap_mode = Line2D.LINE_CAP_ROUND
+	linea.end_cap_mode = Line2D.LINE_CAP_ROUND
+	return linea
 
 func dibujar_circulo_suave(centro: Vector2, rad: float, col_in: Color, col_bd: Color):
 	var r_tex = rad * (128.0 / 118.0)

@@ -359,6 +359,8 @@ func crear_interfaz_osu():
 
 	btn_saltar_intro = Button.new()
 	btn_saltar_intro.text = "Saltar intro  [Espacio]"
+	btn_saltar_intro.flat = true
+	btn_saltar_intro.focus_mode = Control.FOCUS_NONE
 	btn_saltar_intro.z_index = 20
 	btn_saltar_intro.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	btn_saltar_intro.offset_left = -100
@@ -1716,14 +1718,19 @@ func alternar_pausa():
 		_pausar_juego()
 
 func _puede_saltar_intro() -> bool:
-	if not jugando or pausa_activa or musica_iniciada or tiempo_primer_objeto <= 0.0:
+	if not jugando or pausa_activa or tiempo_primer_objeto <= 0.0:
 		return false
 	if skin_manager == null or not skin_manager.permitir_skip_intro:
 		return false
 	if $AudioStreamPlayer.stream == null or (red != null and red.activo()):
 		return false
-	var offset_seg = (skin_manager.offset_global_ms - offset_mapa_actual_ms) / 1000.0
-	return tiempo_primer_objeto - offset_seg > TIEMPO_MINIMO_SKIP_INTRO
+	var tiempo_audio := 0.0
+	if musica_iniciada:
+		tiempo_audio = $AudioStreamPlayer.get_playback_position() + AudioServer.get_time_since_last_mix()
+		tiempo_audio -= AudioServer.get_output_latency()
+		tiempo_audio = maxf(0.0, tiempo_audio)
+	var tiempo_mapa := _tiempo_mapa_desde_audio(tiempo_audio)
+	return tiempo_primer_objeto - tiempo_mapa > TIEMPO_MINIMO_SKIP_INTRO
 
 func _tiempo_audio_salto_intro() -> float:
 	var offset_seg = (skin_manager.offset_global_ms - offset_mapa_actual_ms) / 1000.0
@@ -3536,8 +3543,8 @@ func _process(delta):
 		return
 		
 	var tiempo: float = 0.0
+	btn_saltar_intro.visible = _puede_saltar_intro()
 	if not musica_iniciada:
-		btn_saltar_intro.visible = _puede_saltar_intro()
 		tiempo_espera -= delta
 		lbl_preparate.visible = true
 		if tiempo_espera > 0.0:
@@ -3548,7 +3555,6 @@ func _process(delta):
 		if tiempo_espera <= 0.0:
 			musica_iniciada = true
 			lbl_preparate.visible = false
-			btn_saltar_intro.visible = false
 			$AudioStreamPlayer.play(0.0)
 			tiempo = 0.0
 		else:

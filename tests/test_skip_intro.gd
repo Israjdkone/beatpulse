@@ -48,6 +48,11 @@ SliderTickRate:1
 	game.get_node("AudioStreamPlayer").stream = audio
 	game.set("jugando", true)
 	game.set("tiempo_primer_objeto", 8.0)
+	var btn_skip = game.get("btn_saltar_intro")
+	if not btn_skip.flat or btn_skip.focus_mode != Control.FOCUS_NONE:
+		push_error("El botón de skip conserva el fondo o el marco de foco")
+		quit(1)
+		return
 
 	if not game.call("_puede_saltar_intro"):
 		push_error("No se habilitó el skip para una intro larga")
@@ -81,11 +86,19 @@ SliderTickRate:1
 
 	game.set("tiempo_primer_objeto", 8.0)
 	game.set("musica_iniciada", true)
+	game.get_node("AudioStreamPlayer").play(0.0)
+	if not game.call("_puede_saltar_intro"):
+		push_error("El skip desapareció al comenzar la música, antes del límite")
+		quit(1)
+		return
+	game.get_node("AudioStreamPlayer").seek(7.5)
+	await process_frame
 	if game.call("_puede_saltar_intro"):
-		push_error("Se permitió el skip después de iniciar la música")
+		push_error("El skip siguió disponible al pasar su ventana segura")
 		quit(1)
 		return
 
+	game.get_node("AudioStreamPlayer").stop()
 	game.set("musica_iniciada", false)
 	game.set("tiempo_primer_objeto", 8.0)
 	game.call("_saltar_intro")
