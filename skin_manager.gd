@@ -22,6 +22,8 @@ var mostrar_videos: bool = true
 var pantalla_completa: bool = false
 var volumen_musica: float = 0.85
 var volumen_efectos: float = 0.85
+var offset_global_ms: float = 0.0
+var offsets_mapa: Dictionary = {}
 var tecla_juego_1: int = KEY_Z
 var tecla_juego_2: int = KEY_X
 
@@ -71,6 +73,14 @@ func cargar_config():
 		pantalla_completa = bool(cfg.get_value("graficos", "pantalla_completa", false))
 		volumen_musica = clamp(float(cfg.get_value("audio", "volumen_musica", 0.85)), 0.0, 1.0)
 		volumen_efectos = clamp(float(cfg.get_value("audio", "volumen_efectos", 0.85)), 0.0, 1.0)
+		offset_global_ms = clampf(float(cfg.get_value("audio", "offset_global_ms", 0.0)), -500.0, 500.0)
+		var offsets_guardados = cfg.get_value("audio", "offsets_mapa", {})
+		if offsets_guardados is Dictionary:
+			offsets_mapa.clear()
+			for identificador in offsets_guardados:
+				var valor_offset = offsets_guardados[identificador]
+				if typeof(valor_offset) in [TYPE_INT, TYPE_FLOAT]:
+					offsets_mapa[str(identificador)] = clampf(float(valor_offset), -50.0, 50.0)
 		tecla_juego_1 = int(cfg.get_value("controles", "tecla_juego_1", KEY_Z))
 		tecla_juego_2 = int(cfg.get_value("controles", "tecla_juego_2", KEY_X))
 		if tecla_juego_1 == KEY_NONE or tecla_juego_1 == KEY_ESCAPE:
@@ -93,11 +103,26 @@ func guardar_config():
 	cfg.set_value("graficos", "pantalla_completa", pantalla_completa)
 	cfg.set_value("audio", "volumen_musica", volumen_musica)
 	cfg.set_value("audio", "volumen_efectos", volumen_efectos)
+	cfg.set_value("audio", "offset_global_ms", offset_global_ms)
+	cfg.set_value("audio", "offsets_mapa", offsets_mapa)
 	cfg.set_value("controles", "tecla_juego_1", tecla_juego_1)
 	cfg.set_value("controles", "tecla_juego_2", tecla_juego_2)
 	cfg.save(RUTA_CONFIG)
 	aplicar_modo_pantalla()
 	config_cambiada.emit()
+
+func obtener_offset_mapa(identificador: String) -> float:
+	return clampf(float(offsets_mapa.get(identificador, 0.0)), -50.0, 50.0)
+
+func establecer_offset_mapa(identificador: String, offset_ms: float) -> void:
+	if identificador.is_empty():
+		return
+	var offset_limitado = clampf(offset_ms, -50.0, 50.0)
+	if is_zero_approx(offset_limitado):
+		offsets_mapa.erase(identificador)
+	else:
+		offsets_mapa[identificador] = offset_limitado
+	guardar_config()
 
 func aplicar_modo_pantalla():
 	if OS.has_feature("web") or OS.has_feature("android") or OS.has_feature("ios"):

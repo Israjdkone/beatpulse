@@ -503,7 +503,7 @@ func actualizar(t_musica: float):
 
 func _input(event):
 	var e = EntradaMgr.instancia
-	if e == null:
+	if e == null or e.bloqueada:
 		return
 	
 	if event is InputEventScreenTouch or event is InputEventMouseButton:

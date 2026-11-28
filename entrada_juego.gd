@@ -29,6 +29,7 @@ var _mouse_presionado: bool = false
 var _mouse_pos: Vector2 = Vector2.ZERO
 var _botones_mouse_presionados: Dictionary = {}
 var _teclas_presionadas: Dictionary = {}
+var bloqueada: bool = false
 
 func _enter_tree():
 	instancia = self
@@ -43,6 +44,14 @@ func configurar_jugadores(lista: Array):
 	_botones_mouse_presionados.clear()
 	_mouse_presionado = false
 	_teclas_presionadas.clear()
+
+func establecer_bloqueada(valor: bool):
+	bloqueada = valor
+	if bloqueada:
+		punteros.clear()
+		_botones_mouse_presionados.clear()
+		_mouse_presionado = false
+		_teclas_presionadas.clear()
 
 func limpiar():
 	jugadores.clear()
@@ -67,6 +76,8 @@ func teclas_de_jugador(id_jugador: int) -> Array:
 	return []
 
 func _input(event):
+	if bloqueada:
+		return
 	if event is InputEventScreenTouch:
 		if event.pressed:
 			var jid = jugador_de_punto(event.position)
@@ -125,6 +136,8 @@ func _input(event):
 
 ## Devuelve true si el jugador está presionando en algún lado.
 func presionando(id_jugador: int) -> bool:
+	if bloqueada:
+		return false
 	for p in punteros.values():
 		if int(p["jugador"]) == id_jugador and bool(p["presionado"]):
 			return true
@@ -187,7 +200,13 @@ func posicion_ultimo_puntero() -> Vector2:
 
 ## True si hay al menos un dedo/mouse presionado.
 func hay_presion() -> bool:
-	return not punteros.is_empty() or _mouse_presionado
+	return not bloqueada and (not punteros.is_empty() or _mouse_presionado or not _teclas_presionadas.is_empty())
+
+func tecla_presionada(keycode: int) -> bool:
+	return not bloqueada and _teclas_presionadas.has(keycode)
+
+func boton_mouse_presionado(button_index: int) -> bool:
+	return not bloqueada and _botones_mouse_presionados.has(button_index)
 
 ## Cantidad de punteros activos.
 func cantidad_punteros() -> int:

@@ -56,8 +56,15 @@ func _ejecutar():
 	tecla.keycode = KEY_A
 	tecla.pressed = true
 	entrada._input(tecla)
-	if not entrada.presionando(0):
+	if not entrada.presionando(0) or not entrada.hay_presion() or not entrada.tecla_presionada(KEY_A):
 		push_error("No se registró la tecla reasignada")
+		quit(1)
+		return
+
+	tecla.pressed = false
+	entrada._input(tecla)
+	if entrada.hay_presion():
+		push_error("La pulsación de tecla siguió activa después de soltarla")
 		quit(1)
 		return
 

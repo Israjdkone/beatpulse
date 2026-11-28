@@ -43,6 +43,11 @@ var objetos_resueltos: int = 0
 var jugando: bool = false
 var musica_iniciada: bool = false
 var tiempo_espera: float = 0.0
+var pausa_activa: bool = false
+var pausa_por_foco: bool = false
+var audio_reproduciendose_antes_pausa: bool = false
+var video_reproduciendose_antes_pausa: bool = false
+var offset_mapa_actual_ms: float = 0.0
 
 var biblioteca_mapas = []
 var indice_mapa_sel: int = -1
@@ -66,9 +71,18 @@ var lbl_hud_score: Label
 var lbl_hud_acc: Label
 var lbl_hud_tiempo: Label
 var lbl_hud_combo: Label
+var lbl_hud_tecla_1: Label
+var lbl_hud_tecla_2: Label
+var lbl_hud_mouse_izq: Label
+var lbl_hud_mouse_der: Label
 
 var panel_menu_principal: Control
 var panel_opciones: Control
+var panel_pausa: Control
+var lbl_mapa_pausa: Label
+var lbl_offset_pausa: Label
+var lbl_offset_global_pausa: Label
+var btn_pausa_reintentar: Button
 var panel_resultados: Control
 var panel_ranking: Control
 var panel_selector: Control
@@ -77,6 +91,7 @@ var lbl_fps: Label
 var lbl_preparate: Label
 var lbl_titulo_sel: Label
 var lbl_info_sel: Label
+var lbl_offset_mapa_sel: Label
 var lbl_skin_menu: Label
 var lbl_logo_titulo: Label
 var btn_tecla_juego_1: Button
@@ -304,7 +319,7 @@ func crear_interfaz_osu():
 	add_child(capa_ui)
 	
 	btn_volver = Button.new()
-	btn_volver.text = "← Salir (Esc)"
+	btn_volver.text = "Ⅱ Pausa (Esc)"
 	btn_volver.z_index = 20
 	btn_volver.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	btn_volver.offset_left = 15
@@ -312,7 +327,7 @@ func crear_interfaz_osu():
 	btn_volver.offset_right = 135
 	btn_volver.offset_bottom = 48
 	btn_volver.visible = false
-	btn_volver.pressed.connect(volver_al_menu)
+	btn_volver.pressed.connect(alternar_pausa)
 	capa_ui.add_child(btn_volver)
 	
 	construir_hud_juego()
@@ -412,6 +427,11 @@ func crear_interfaz_osu():
 	lbl_info_sel.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl_info_sel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vbox_izq.add_child(lbl_info_sel)
+
+	lbl_offset_mapa_sel = Label.new()
+	lbl_offset_mapa_sel.modulate = Color(0.55, 0.88, 1.0)
+	lbl_offset_mapa_sel.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox_izq.add_child(lbl_offset_mapa_sel)
 	
 	var btn_importar = Button.new()
 	btn_importar.text = "+ Importar mapas (.osz)..."
@@ -528,6 +548,7 @@ func crear_interfaz_osu():
 		ventana_osu = load("res://osu_oficial.gd").new()
 		ventana_osu.mapa_descargado.connect(escanear_biblioteca)
 		capa_ui.add_child(ventana_osu)
+	construir_panel_pausa()
 
 func construir_menu_principal():
 	panel_menu_principal = Control.new()
@@ -820,6 +841,16 @@ func construir_panel_opciones():
 		skin_manager.volumen_efectos = v
 		skin_manager.guardar_config()
 	)
+	_agregar_slider_opcion(lista, "Offset global", -500.0, 500.0, 1.0, skin_manager.offset_global_ms, func(v: float): return "%+.0f ms" % v, func(v: float):
+		skin_manager.offset_global_ms = v
+		skin_manager.guardar_config()
+		_actualizar_labels_offset()
+	)
+	var lbl_offset_ayuda = Label.new()
+	lbl_offset_ayuda.text = "Global: positivo adelanta los objetos. Local: positivo los retrasa. El ajuste local se comparte entre dificultades del mismo audio."
+	lbl_offset_ayuda.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_offset_ayuda.modulate = Color(0.65, 0.72, 0.84)
+	lista.add_child(lbl_offset_ayuda)
 
 func _crear_fila_tecla(padre: VBoxContainer, etiqueta: String, tecla: int, indice: int) -> Button:
 	var fila = HBoxContainer.new()
@@ -1034,6 +1065,7 @@ func leer_metadatos_osz(ruta: String):
 			var notas = 0
 			var cs = 4.0
 			var ar = 5.0
+			var nombre_audio = ""
 			
 			for linea_cruda in texto.split("\n"):
 				var linea = linea_cruda.strip_edges()
@@ -1043,6 +1075,8 @@ func leer_metadatos_osz(ruta: String):
 				if seccion == "[General]":
 					if linea.begins_with("Mode:"):
 						modo = int(linea.split(":", true, 1)[1].strip_edges())
+					elif linea.begins_with("AudioFilename:"):
+						nombre_audio = linea.split(":", true, 1)[1].strip_edges()
 					elif linea.begins_with("PreviewTime:"):
 						var pv = int(linea.split(":", true, 1)[1].strip_edges())
 						if pv >= 0:
@@ -1065,8 +1099,14 @@ func leer_metadatos_osz(ruta: String):
 					notas += 1
 					
 			if modo == 0:
+				var identificador_offset = "%s|%s|%s" % [
+					titulo.strip_edges().to_lower(),
+					artista.strip_edges().to_lower(),
+					nombre_audio.strip_edges().to_lower()
+				]
 				difs.append({
 					"archivo": archivo,
+					"offset_id": str(hash(identificador_offset)),
 					"version": version,
 					"notas": notas,
 					"cs": cs,
@@ -1149,6 +1189,8 @@ func seleccionar_cancion(idx_mapa: int, idx_dif: int):
 	lbl_info_sel.text = "Artista: %s\nCreador: %s\nDificultad: %s\nObjetos: %d  |  CS: %.1f  |  AR: %.1f" % [
 		mapa["artista"], mapa["creador"], dif["version"], dif["notas"], dif["cs"], dif["ar"]
 	]
+	offset_mapa_actual_ms = skin_manager.obtener_offset_mapa(str(dif.get("offset_id", "")))
+	_actualizar_labels_offset()
 	boton_jugar.disabled = _seleccionando_mapa_mj
 	
 	cargar_fondo_desde_osz(mapa["ruta"], dif["archivo"])
@@ -1401,6 +1443,21 @@ func construir_hud_juego():
 	lbl_hud_combo.offset_top = 8
 	lbl_hud_combo.offset_bottom = 56
 	hud_juego.add_child(lbl_hud_combo)
+
+	var indicadores = HBoxContainer.new()
+	indicadores.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	indicadores.offset_left = 18
+	indicadores.offset_top = -62
+	indicadores.offset_right = 350
+	indicadores.offset_bottom = -14
+	indicadores.add_theme_constant_override("separation", 8)
+	indicadores.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	indicadores.z_index = 20
+	hud_juego.add_child(indicadores)
+	lbl_hud_tecla_1 = _crear_indicador_entrada(indicadores, "Z")
+	lbl_hud_tecla_2 = _crear_indicador_entrada(indicadores, "X")
+	lbl_hud_mouse_izq = _crear_indicador_entrada(indicadores, "M1")
+	lbl_hud_mouse_der = _crear_indicador_entrada(indicadores, "M2")
 	
 	panel_hud_mj = PanelContainer.new()
 	panel_hud_mj.z_index = 20
@@ -1436,6 +1493,251 @@ func construir_hud_juego():
 	lista_hud_mj.add_theme_constant_override("separation", 2)
 	lista_hud_mj.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col_mj.add_child(lista_hud_mj)
+
+func _crear_indicador_entrada(padre: HBoxContainer, texto: String) -> Label:
+	var panel = PanelContainer.new()
+	panel.custom_minimum_size = Vector2(68, 42)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var estilo = StyleBoxFlat.new()
+	estilo.bg_color = Color(0.04, 0.06, 0.10, 0.72)
+	estilo.set_corner_radius_all(7)
+	estilo.set_content_margin_all(4)
+	panel.add_theme_stylebox_override("panel", estilo)
+	padre.add_child(panel)
+	var etiqueta = Label.new()
+	etiqueta.text = texto
+	etiqueta.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	etiqueta.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	etiqueta.add_theme_font_size_override("font_size", 16)
+	etiqueta.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(etiqueta)
+	return etiqueta
+
+func _actualizar_indicadores_entrada():
+	if entrada == null or skin_manager == null:
+		return
+	if lbl_hud_tecla_1 != null:
+		lbl_hud_tecla_1.text = OS.get_keycode_string(skin_manager.tecla_juego_1)
+		lbl_hud_tecla_1.modulate = Color(0.35, 1.0, 0.65) if entrada.tecla_presionada(skin_manager.tecla_juego_1) else Color(0.78, 0.84, 0.94)
+	if lbl_hud_tecla_2 != null:
+		lbl_hud_tecla_2.text = OS.get_keycode_string(skin_manager.tecla_juego_2)
+		lbl_hud_tecla_2.modulate = Color(0.35, 1.0, 0.65) if entrada.tecla_presionada(skin_manager.tecla_juego_2) else Color(0.78, 0.84, 0.94)
+	if lbl_hud_mouse_izq != null:
+		lbl_hud_mouse_izq.modulate = Color(0.35, 1.0, 0.65) if entrada.boton_mouse_presionado(MOUSE_BUTTON_LEFT) else Color(0.78, 0.84, 0.94)
+	if lbl_hud_mouse_der != null:
+		lbl_hud_mouse_der.modulate = Color(0.35, 1.0, 0.65) if entrada.boton_mouse_presionado(MOUSE_BUTTON_RIGHT) else Color(0.78, 0.84, 0.94)
+
+func construir_panel_pausa():
+	panel_pausa = Control.new()
+	panel_pausa.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_pausa.visible = false
+	panel_pausa.mouse_filter = Control.MOUSE_FILTER_STOP
+	capa_ui.add_child(panel_pausa)
+
+	var fondo = ColorRect.new()
+	fondo.color = Color(0.01, 0.02, 0.05, 0.78)
+	fondo.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	fondo.mouse_filter = Control.MOUSE_FILTER_STOP
+	panel_pausa.add_child(fondo)
+
+	var centro = CenterContainer.new()
+	centro.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	panel_pausa.add_child(centro)
+
+	var panel = PanelContainer.new()
+	panel.custom_minimum_size = Vector2(450, 390)
+	panel.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.07, 0.09, 0.14, 0.98), Color(0.35, 0.78, 1.0, 0.85)))
+	centro.add_child(panel)
+
+	var margen = MarginContainer.new()
+	margen.add_theme_constant_override("margin_left", 24)
+	margen.add_theme_constant_override("margin_right", 24)
+	margen.add_theme_constant_override("margin_top", 22)
+	margen.add_theme_constant_override("margin_bottom", 22)
+	panel.add_child(margen)
+
+	var contenido = VBoxContainer.new()
+	contenido.add_theme_constant_override("separation", 14)
+	margen.add_child(contenido)
+
+	var titulo = Label.new()
+	titulo.text = "PAUSADO"
+	titulo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	titulo.add_theme_font_size_override("font_size", 30)
+	titulo.modulate = Color(0.55, 0.9, 1.0)
+	contenido.add_child(titulo)
+
+	lbl_mapa_pausa = Label.new()
+	lbl_mapa_pausa.text = ""
+	lbl_mapa_pausa.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_mapa_pausa.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_mapa_pausa.modulate = Color(0.82, 0.87, 0.96)
+	contenido.add_child(lbl_mapa_pausa)
+
+	lbl_offset_global_pausa = Label.new()
+	lbl_offset_global_pausa.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_offset_global_pausa.modulate = Color(0.68, 0.75, 0.88)
+	contenido.add_child(lbl_offset_global_pausa)
+
+	lbl_offset_pausa = Label.new()
+	lbl_offset_pausa.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl_offset_pausa.add_theme_font_size_override("font_size", 18)
+	contenido.add_child(lbl_offset_pausa)
+
+	var fila_offset = HBoxContainer.new()
+	fila_offset.alignment = BoxContainer.ALIGNMENT_CENTER
+	fila_offset.add_theme_constant_override("separation", 8)
+	contenido.add_child(fila_offset)
+
+	var btn_menos = Button.new()
+	btn_menos.text = "−5 ms"
+	btn_menos.pressed.connect(_ajustar_offset_mapa.bind(-5.0))
+	fila_offset.add_child(btn_menos)
+
+	var btn_menos_uno = Button.new()
+	btn_menos_uno.text = "−1 ms"
+	btn_menos_uno.pressed.connect(_ajustar_offset_mapa.bind(-1.0))
+	fila_offset.add_child(btn_menos_uno)
+
+	var btn_reset_offset = Button.new()
+	btn_reset_offset.text = "Restablecer"
+	btn_reset_offset.pressed.connect(_restablecer_offset_mapa)
+	fila_offset.add_child(btn_reset_offset)
+
+	var btn_mas_uno = Button.new()
+	btn_mas_uno.text = "+1 ms"
+	btn_mas_uno.pressed.connect(_ajustar_offset_mapa.bind(1.0))
+	fila_offset.add_child(btn_mas_uno)
+
+	var btn_mas = Button.new()
+	btn_mas.text = "+5 ms"
+	btn_mas.pressed.connect(_ajustar_offset_mapa.bind(5.0))
+	fila_offset.add_child(btn_mas)
+
+	var nota_offset = Label.new()
+	nota_offset.text = "Se guarda por mapa y se comparte entre dificultades del mismo audio. Positivo retrasa los objetos."
+	nota_offset.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	nota_offset.modulate = Color(0.65, 0.72, 0.84)
+	contenido.add_child(nota_offset)
+
+	var btn_reanudar = Button.new()
+	btn_reanudar.text = "Reanudar (Esc)"
+	btn_reanudar.custom_minimum_size.y = 42
+	btn_reanudar.pressed.connect(reanudar_juego)
+	contenido.add_child(btn_reanudar)
+
+	btn_pausa_reintentar = Button.new()
+	btn_pausa_reintentar.text = "Reintentar"
+	btn_pausa_reintentar.pressed.connect(_reintentar_desde_pausa)
+	contenido.add_child(btn_pausa_reintentar)
+
+	var btn_salir = Button.new()
+	btn_salir.text = "Salir a selección de mapas"
+	btn_salir.pressed.connect(_salir_desde_pausa)
+	contenido.add_child(btn_salir)
+
+func _obtener_offset_id_seleccionado() -> String:
+	if indice_mapa_sel < 0 or indice_mapa_sel >= biblioteca_mapas.size():
+		return ""
+	var dificultades: Array = biblioteca_mapas[indice_mapa_sel].get("dificultades", [])
+	if indice_dif_sel < 0 or indice_dif_sel >= dificultades.size():
+		return ""
+	return str(dificultades[indice_dif_sel].get("offset_id", ""))
+
+func _actualizar_labels_offset():
+	var id_mapa = _obtener_offset_id_seleccionado()
+	if skin_manager != null and not id_mapa.is_empty():
+		offset_mapa_actual_ms = skin_manager.obtener_offset_mapa(id_mapa)
+	if lbl_offset_mapa_sel != null:
+		lbl_offset_mapa_sel.text = "Offset local del mapa: %+.0f ms (se ajusta al pausar)" % offset_mapa_actual_ms
+	if lbl_offset_pausa != null:
+		lbl_offset_pausa.text = "Offset local del mapa: %+.0f ms" % offset_mapa_actual_ms
+	if lbl_offset_global_pausa != null and skin_manager != null:
+		lbl_offset_global_pausa.text = "Offset global: %+.0f ms" % skin_manager.offset_global_ms
+	if lbl_mapa_pausa != null and indice_mapa_sel >= 0 and indice_mapa_sel < biblioteca_mapas.size():
+		var mapa: Dictionary = biblioteca_mapas[indice_mapa_sel]
+		var dificultades: Array = mapa.get("dificultades", [])
+		if indice_dif_sel >= 0 and indice_dif_sel < dificultades.size():
+			lbl_mapa_pausa.text = "%s — %s" % [mapa.get("titulo", ""), dificultades[indice_dif_sel].get("version", "")]
+
+func _ajustar_offset_mapa(cambio_ms: float):
+	var id_mapa = _obtener_offset_id_seleccionado()
+	if id_mapa.is_empty() or skin_manager == null:
+		return
+	offset_mapa_actual_ms = clampf(offset_mapa_actual_ms + cambio_ms, -50.0, 50.0)
+	skin_manager.establecer_offset_mapa(id_mapa, offset_mapa_actual_ms)
+	_actualizar_labels_offset()
+
+func _restablecer_offset_mapa():
+	var id_mapa = _obtener_offset_id_seleccionado()
+	if id_mapa.is_empty() or skin_manager == null:
+		return
+	offset_mapa_actual_ms = 0.0
+	skin_manager.establecer_offset_mapa(id_mapa, 0.0)
+	_actualizar_labels_offset()
+
+func _tiempo_mapa_desde_audio(tiempo_audio: float) -> float:
+	# osu! global offset advances gameplay; beatmap-local offset moves it oppositely.
+	var offset_total = skin_manager.offset_global_ms - offset_mapa_actual_ms
+	return maxf(0.0, tiempo_audio + offset_total / 1000.0)
+
+func alternar_pausa():
+	if pausa_activa:
+		reanudar_juego()
+	else:
+		_pausar_juego()
+
+func _pausar_juego(automatico_por_foco: bool = false):
+	if not jugando or partida_terminada or pausa_activa:
+		return
+	pausa_activa = true
+	pausa_por_foco = automatico_por_foco
+	entrada.establecer_bloqueada(true)
+	audio_reproduciendose_antes_pausa = $AudioStreamPlayer.playing
+	if audio_reproduciendose_antes_pausa:
+		$AudioStreamPlayer.stream_paused = true
+	var reproductor_video = video_player_nativo if video_es_nativo else video_player
+	video_reproduciendose_antes_pausa = reproductor_video != null and reproductor_video.is_playing()
+	if video_reproduciendose_antes_pausa:
+		reproductor_video.paused = true
+	if cursor_osu != null:
+		cursor_osu.establecer_pausado(true)
+	if btn_pausa_reintentar != null:
+		btn_pausa_reintentar.disabled = red != null and red.activo()
+	if panel_pausa != null:
+		panel_pausa.visible = true
+	if btn_volver != null:
+		btn_volver.visible = false
+	_actualizar_labels_offset()
+
+func reanudar_juego():
+	if not pausa_activa:
+		return
+	pausa_activa = false
+	pausa_por_foco = false
+	entrada.establecer_bloqueada(false)
+	panel_pausa.visible = false
+	if audio_reproduciendose_antes_pausa:
+		$AudioStreamPlayer.stream_paused = false
+	audio_reproduciendose_antes_pausa = false
+	var reproductor_video = video_player_nativo if video_es_nativo else video_player
+	if video_reproduciendose_antes_pausa and reproductor_video != null:
+		reproductor_video.paused = false
+	video_reproduciendose_antes_pausa = false
+	if cursor_osu != null:
+		cursor_osu.establecer_pausado(false)
+	if btn_volver != null:
+		btn_volver.visible = jugando
+
+func _reintentar_desde_pausa():
+	if red != null and red.activo():
+		return
+	reanudar_juego()
+	_on_jugar_presionado()
+
+func _salir_desde_pausa():
+	reanudar_juego()
+	volver_al_menu()
 
 func construir_panel_resultados():
 	panel_resultados = Control.new()
@@ -2555,6 +2857,13 @@ func _on_jugar_presionado():
 		return
 	var mapa = biblioteca_mapas[indice_mapa_sel]
 	var dif = mapa["dificultades"][indice_dif_sel]
+	offset_mapa_actual_ms = skin_manager.obtener_offset_mapa(str(dif.get("offset_id", "")))
+	pausa_activa = false
+	pausa_por_foco = false
+	panel_pausa.visible = false
+	$AudioStreamPlayer.stream_paused = false
+	if cursor_osu != null:
+		cursor_osu.establecer_pausado(false)
 	
 	# En multijugador el mapa ya se cargo durante la fase de "preparar";
 	# recargarlo aqui perderia segundos y desincronizaria el arranque.
@@ -2593,6 +2902,8 @@ func _on_jugar_presionado():
 			vp_rep.play()
 
 func volver_al_menu():
+	if pausa_activa:
+		reanudar_juego()
 	var desde = tiempo_jugado_seg
 	if musica_iniciada and $AudioStreamPlayer.stream != null:
 		desde = max(desde, $AudioStreamPlayer.get_playback_position())
@@ -2735,28 +3046,26 @@ func _input(event):
 	get_viewport().set_input_as_handled()
 
 func _unhandled_input(event):
-	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
 		_manejar_atras()
+		get_viewport().set_input_as_handled()
 
 func _notification(que: int):
 	if que == NOTIFICATION_WM_GO_BACK_REQUEST:
 		_manejar_atras()
 	elif que == NOTIFICATION_APPLICATION_FOCUS_OUT or que == NOTIFICATION_APPLICATION_PAUSED:
-		if jugando and not get_tree().paused:
-			get_tree().paused = true
-			if $AudioStreamPlayer.playing:
-				$AudioStreamPlayer.stream_paused = true
+		if jugando and not pausa_activa:
+			_pausar_juego(true)
 	elif que == NOTIFICATION_APPLICATION_FOCUS_IN or que == NOTIFICATION_APPLICATION_RESUMED:
 		forzar_horizontal()
-		if cursor_osu != null:
+		if pausa_activa and pausa_por_foco:
+			reanudar_juego()
+		elif cursor_osu != null and not pausa_activa:
 			cursor_osu.establecer_pausado(false)
-		if jugando and get_tree().paused:
-			get_tree().paused = false
-			$AudioStreamPlayer.stream_paused = false
 
 func _manejar_atras():
 	if jugando:
-		volver_al_menu()
+		alternar_pausa()
 	elif panel_opciones != null and panel_opciones.visible:
 		panel_opciones.visible = false
 	elif panel_multijugador != null and panel_multijugador.visible:
@@ -3129,6 +3438,9 @@ func _process(delta):
 		_fps_mostrado = fps
 		lbl_fps.text = "%d FPS" % fps
 		lbl_fps.modulate = Color(0.4, 1.0, 0.5) if fps >= 55 else Color(1.0, 0.8, 0.2)
+
+	if pausa_activa:
+		return
 	
 	if not jugando:
 		if panel_menu_principal != null and panel_menu_principal.visible and lbl_logo_titulo != null:
@@ -3173,9 +3485,11 @@ func _process(delta):
 				if abs(deriva) > 0.12:
 					tiempo = esperado
 					$AudioStreamPlayer.seek(esperado)
+		tiempo = _tiempo_mapa_desde_audio(tiempo)
 		
 	if hud_juego != null:
 		hud_juego.visible = true
+		_actualizar_indicadores_entrada()
 		if puntuacion != _hud_score_prev:
 			_hud_score_prev = puntuacion
 			lbl_hud_score.text = RankingMgr.formatear_score(puntuacion)
