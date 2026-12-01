@@ -22,6 +22,7 @@ func _ejecutar():
 	tecla_a.pressed = true
 	Input.parse_input_event(tecla_a)
 	await process_frame
+	game.set("_proxima_actualizacion_hud_entrada_usec", 0)
 	game.call("_actualizar_indicadores_entrada")
 	if game.get("lbl_hud_tecla_1").text != "A\n1":
 		push_error("La pulsación de la tecla física no actualizó su contador")
@@ -34,6 +35,7 @@ func _ejecutar():
 	tecla_a.pressed = false
 	Input.parse_input_event(tecla_a)
 	await process_frame
+	game.set("_proxima_actualizacion_hud_entrada_usec", 0)
 	game.call("_actualizar_indicadores_entrada")
 	if game.get("lbl_hud_tecla_1").modulate != Color(0.35, 1.0, 0.65):
 		push_error("El indicador no conservó el destello al soltar la tecla")
@@ -46,6 +48,7 @@ func _ejecutar():
 	tecla_d.pressed = true
 	Input.parse_input_event(tecla_d)
 	await process_frame
+	game.set("_proxima_actualizacion_hud_entrada_usec", 0)
 	game.call("_actualizar_indicadores_entrada")
 	if game.get("lbl_hud_tecla_2").text != "D\n1":
 		push_error("La segunda tecla no mostró el número de pulsaciones")
@@ -68,6 +71,7 @@ func _ejecutar():
 	Input.parse_input_event(clic)
 	nota._input(clic)
 	await process_frame
+	game.set("_proxima_actualizacion_hud_entrada_usec", 0)
 	game.call("_actualizar_indicadores_entrada")
 	if not nota.cabeza_acertada or game.get("lbl_hud_mouse_izq").text != "M1\n1":
 		push_error("El indicador M1 no registró el clic que golpeó un círculo (acierto=%s, indicador=%s)" % [
@@ -84,6 +88,7 @@ func _ejecutar():
 	clic.pressed = false
 	Input.parse_input_event(clic)
 	await process_frame
+	game.set("_proxima_actualizacion_hud_entrada_usec", 0)
 	game.call("_actualizar_indicadores_entrada")
 	var clic_derecho = InputEventMouseButton.new()
 	clic_derecho.button_index = MOUSE_BUTTON_RIGHT
@@ -96,6 +101,7 @@ func _ejecutar():
 	}])
 	Input.parse_input_event(clic_derecho)
 	await process_frame
+	game.set("_proxima_actualizacion_hud_entrada_usec", 0)
 	game.call("_actualizar_indicadores_entrada")
 	if game.get("lbl_hud_mouse_der").text != "M2\n1":
 		push_error("El indicador M2 no contó la pulsación fuera de la zona de juego")
@@ -110,6 +116,7 @@ func _ejecutar():
 	clic_derecho.pressed = true
 	Input.parse_input_event(clic_derecho)
 	await process_frame
+	game.set("_proxima_actualizacion_hud_entrada_usec", 0)
 	game.call("_process", 0.016)
 	if game.get("lbl_hud_mouse_der").text != "M2\n2":
 		push_error("El indicador de mouse no contó la pulsación mientras estaba pausado")
@@ -121,6 +128,7 @@ func _ejecutar():
 	tecla_a_en_pausa.pressed = true
 	Input.parse_input_event(tecla_a_en_pausa)
 	await process_frame
+	game.set("_proxima_actualizacion_hud_entrada_usec", 0)
 	game.call("_process", 0.016)
 	if game.get("lbl_hud_tecla_1").text != "A\n2":
 		push_error("El indicador de tecla no contó la pulsación durante la pausa")

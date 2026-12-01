@@ -7,6 +7,7 @@ func _ejecutar():
 	var game = load("res://juego.tscn").instantiate()
 	root.add_child(game)
 	await process_frame
+	game.set_process(false)
 
 	var ruta_mapa := "user://test_skip_intro_%d.osz" % Time.get_ticks_usec()
 	var packer = ZIPPacker.new()

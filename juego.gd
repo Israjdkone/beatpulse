@@ -6331,15 +6331,16 @@ func _aplicar_skin_barra_vida():
 			clampf(tamano_fuente.y, 8.0, 20.0)
 		)
 		ancho_relleno_vida = tamano_relleno.x
-		barra_vida.size = tamano_relleno
 		barra_vida.texture_progress = _ajustar_textura_scorebar(textura_relleno, tamano_relleno)
+		barra_vida.size = tamano_relleno
 	else:
 		ancho_relleno_vida = minf(300.0, ancho_maximo)
-		barra_vida.size = Vector2(ancho_relleno_vida, 8.0)
+		var tamano_relleno = Vector2(ancho_relleno_vida, 8.0)
 		barra_vida.texture_progress = _ajustar_textura_scorebar(
 			textura_solida_hud,
-			barra_vida.size
+			tamano_relleno
 		)
+		barra_vida.size = tamano_relleno
 
 	offset_relleno_vida = Vector2(margen_x, margen_y)
 	barra_vida.position = offset_relleno_vida

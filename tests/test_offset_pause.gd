@@ -101,7 +101,15 @@ func _ejecutar():
 
 	game.set("biblioteca_mapas", [{
 		"titulo": "Prueba",
-		"dificultades": [{"offset_id": "dificultad-prueba", "version": "Hard"}]
+		"artista": "Artista de prueba",
+		"creador": "Creador de prueba",
+		"dificultades": [{
+			"offset_id": "dificultad-prueba",
+			"version": "Hard",
+			"notas": 0,
+			"cs": 4.0,
+			"ar": 9.0
+		}]
 	}])
 	game.set("indice_mapa_sel", 0)
 	game.set("indice_dif_sel", 0)

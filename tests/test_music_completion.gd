@@ -9,6 +9,8 @@ func _ejecutar():
 	await process_frame
 	game.set_process(false)
 	game.set("notas_pendientes", [])
+	game.get("skin_manager").offset_global_ms = 0.0
+	game.set("offset_mapa_actual_ms", 0.0)
 
 	var stream = AudioStreamWAV.new()
 	stream.format = AudioStreamWAV.FORMAT_16_BITS

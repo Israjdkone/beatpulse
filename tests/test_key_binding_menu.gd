@@ -34,6 +34,7 @@ func _ejecutar():
 		clic.button_index = boton
 		clic.pressed = true
 		entrada.call("_input", clic)
+		game.set("_proxima_actualizacion_hud_entrada_usec", 0)
 		game.call("_actualizar_indicadores_entrada")
 		var indicador = game.get("lbl_hud_mouse_izq") if boton == MOUSE_BUTTON_LEFT else game.get("lbl_hud_mouse_der")
 		if indicador.modulate != Color(0.35, 1.0, 0.65):
