@@ -37,11 +37,20 @@ var tiempo_primer_objeto: float = 0.0
 var rect_campo: Rect2 = Rect2()
 var contenedor_notas: Node2D
 var fondo_sprite: Sprite2D
+var fondo_video_negro: ColorRect
 var video_manager: VideoMgr
 var video_player: VideoStreamPlayer
 var video_player_nativo: VideoStreamPlayer
 var video_player_android: Variant
+var _plugin_android_archivos: Variant
 var video_activo: bool = false
+var video_ruta_zip_actual: String = ""
+var video_archivo_actual: String = ""
+var _aspecto_video_nativo_pendiente: bool = false
+var _tiempo_reintento_aspecto_video: float = 0.0
+var _tipo_importacion_android: String = ""
+var _acceso_publico_almacenamiento_anterior: bool = false
+var lbl_estado_almacenamiento: Label
 var video_es_nativo: bool = false
 var video_es_android: bool = false
 var video_pendiente: Dictionary = {}
@@ -62,6 +71,7 @@ var multiplicador_dificultad: float = 3.0
 var overall_difficulty: float = 5.0
 var hp_drain_rate: float = 5.0
 var vida_actual: float = 100.0
+var _reanimacion_online_usada: bool = false
 var vida_hud_mostrada: float = 100.0
 const SUAVIZADO_VIDA_HUD: float = 8.0
 var periodos_descanso: Array[Vector2] = []
@@ -194,6 +204,8 @@ var color_texto_inactivo_selector: Color = Color(0.72, 0.79, 0.9)
 var lbl_rango_personal_sel: Label
 var lbl_score_personal_sel: Label
 var lbl_precision_personal_sel: Label
+var lbl_ranking_global_sel: Label
+var _etiquetas_ranking_global: Dictionary = {}
 var lbl_conteo_mapas_sel: Label
 var lbl_offset_mapa_sel: Label
 var controles_offset_mapa: Control
@@ -220,6 +232,7 @@ var ventana_osu: Control
 var selector_skin: OptionButton
 var selector_resolucion: OptionButton
 var selector_fps: OptionButton
+var selector_vsync: OptionButton
 
 var lbl_res_titulo: Label
 var lbl_res_rango: Label
@@ -242,6 +255,9 @@ var img_res_hits: Array[TextureRect] = []
 var lbl_res_hit_values: Array[Label] = []
 var lbl_res_hit_percentages: Array[Label] = []
 var lista_res_ranking: VBoxContainer
+var seccion_resultados_online: VBoxContainer
+var lbl_resultados_online_estado: Label
+var lista_resultados_online: VBoxContainer
 var fondo_resultados_skin: TextureRect
 var fondo_resultados_sombra: ColorRect
 var centro_resultados: CenterContainer
@@ -265,9 +281,12 @@ var entrada: Node
 var red: Node
 var panel_multijugador: Control
 var lbl_mj_estado: Label
-var lbl_mj_ip: Label
+var lbl_mj_direccion: Label
 var campo_mj_ip: LineEdit
+var campo_mj_nombre_sala: LineEdit
 var lista_mj_jugadores: VBoxContainer
+var lista_mj_salones_publicas: VBoxContainer
+var lbl_mj_salones_estado: Label
 var btn_mj_host: Button
 var btn_mj_unir: Button
 var btn_mj_salir: Button
@@ -309,7 +328,9 @@ var colores_combo = [
 ]
 
 func _ready():
-	DirAccess.make_dir_recursive_absolute("user://mapas")
+	_acceso_publico_almacenamiento_anterior = BeatpulseStorage.tiene_acceso_publico()
+	for ruta_directorio in BeatpulseStorage.directorios_mapas():
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(ruta_directorio))
 	forzar_horizontal()
 	
 	skin_manager = SkinManager.new()
@@ -331,6 +352,7 @@ func _ready():
 	video_manager.conversion_terminada.connect(_on_video_convertido)
 	
 	entrada = EntradaMgr.new()
+	entrada.usar_dedo_primario_como_cursor = es_movil()
 	add_child(entrada)
 	entrada.tecla_pulsada.connect(_registrar_pulsacion_tecla)
 	entrada.boton_mouse_pulsado.connect(_registrar_pulsacion_mouse)
@@ -340,6 +362,10 @@ func _ready():
 	add_child(red)
 	red.jugadores_cambiados.connect(_refrescar_panel_multijugador)
 	red.estado_cambiado.connect(_refrescar_panel_multijugador)
+	red.salas_publicas_cambiadas.connect(_actualizar_lista_salones_publicas)
+	red.ranking_global_recibido.connect(_on_ranking_global_recibido)
+	red.ranking_global_actualizado.connect(_on_ranking_global_actualizado)
+	red.error_ranking_global.connect(_on_error_ranking_global)
 	red.puntajes_actualizados.connect(_refrescar_hud_multijugador)
 	red.partida_preparar.connect(_on_red_partida_preparar)
 	red.partida_iniciada.connect(_on_red_partida_iniciada)
@@ -348,7 +374,15 @@ func _ready():
 	
 	fondo_sprite = Sprite2D.new()
 	fondo_sprite.z_index = -10
+	fondo_sprite.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	add_child(fondo_sprite)
+
+	fondo_video_negro = ColorRect.new()
+	fondo_video_negro.color = Color.BLACK
+	fondo_video_negro.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fondo_video_negro.z_index = -9
+	fondo_video_negro.visible = false
+	add_child(fondo_video_negro)
 	
 	video_player = video_manager.crear_reproductor()
 	add_child(video_player)
@@ -358,6 +392,7 @@ func _ready():
 		video_player_android = AndroidVideoPlayerScript.new()
 		video_player_android.video_error.connect(_on_android_video_error)
 		add_child(video_player_android)
+		_configurar_selector_archivos_android()
 	
 	contenedor_notas = Node2D.new()
 	add_child(contenedor_notas)
@@ -452,6 +487,10 @@ func crear_sonido_derrota_sintetico():
 func aplicar_configuracion_visual():
 	if skin_manager == null:
 		return
+	if OS.has_feature("android") and Engine.has_singleton("BeatpulseVideo"):
+		var plugin_android = Engine.get_singleton("BeatpulseVideo")
+		if plugin_android.has_method("requestHighestDisplayRefreshRate"):
+			plugin_android.requestHighestDisplayRefreshRate()
 	_aplicar_skin_barra_vida()
 	_mostrar_evento_descanso(tipo_evento_descanso)
 	_aplicar_skin_panel_pausa()
@@ -538,7 +577,7 @@ func _aplicar_skin_selector():
 	)
 	if fondo_selector_skin != null:
 		fondo_selector_skin.texture = _obtener_textura_skin("menu-background")
-		fondo_selector_skin.visible = fondo_selector_skin.texture != null
+		_actualizar_fondo_selector()
 	if panel_cabecera_selector != null:
 		panel_cabecera_selector.add_theme_stylebox_override(
 			"panel",
@@ -630,11 +669,12 @@ func _aplicar_skin_selector():
 
 	if lista_canciones_vbox != null:
 		construir_lista_visual()
+	_aplicar_skin_multijugador()
 
 func _aplicar_skin_menu():
 	if fondo_menu_skin != null:
 		fondo_menu_skin.texture = _obtener_textura_skin("menu-background")
-		fondo_menu_skin.visible = fondo_menu_skin.texture != null
+		_actualizar_fondo_selector()
 	if panel_logo_beatpulse != null:
 		var borde := Color(color_acento_selector.r, color_acento_selector.g, color_acento_selector.b, 0.78)
 		panel_logo_beatpulse.add_theme_stylebox_override(
@@ -1137,6 +1177,14 @@ func crear_interfaz_osu():
 	lbl_precision_personal_sel.add_theme_font_size_override("font_size", 10)
 	lbl_precision_personal_sel.modulate = Color(0.65, 0.74, 0.87)
 	datos_mejor.add_child(lbl_precision_personal_sel)
+
+	lbl_ranking_global_sel = Label.new()
+	lbl_ranking_global_sel.name = "RankingGlobalDificultad"
+	lbl_ranking_global_sel.text = "Ranking global: selecciona una dificultad"
+	lbl_ranking_global_sel.add_theme_font_size_override("font_size", 10)
+	lbl_ranking_global_sel.modulate = Color(0.53, 0.79, 1.0)
+	lbl_ranking_global_sel.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	contenido_mejor.add_child(lbl_ranking_global_sel)
 	
 	var hbox = HBoxContainer.new()
 	hbox.add_theme_constant_override("separation", 16)
@@ -1245,7 +1293,10 @@ func crear_interfaz_osu():
 	btn_importar.pressed.connect(func():
 		if cursor_osu != null:
 			cursor_osu.establecer_pausado(true)
-		dialogo_archivo.popup_centered()
+		if OS.has_feature("android"):
+			_preparar_selector_archivos_android("osz", true)
+		else:
+			dialogo_archivo.popup_centered()
 	)
 	botones_selector_estaticos.append(btn_importar)
 	vbox_izq.add_child(btn_importar)
@@ -1327,9 +1378,11 @@ func crear_interfaz_osu():
 	panel_derecho.add_child(campo_busqueda_mapa)
 
 	var scroll = ScrollContainer.new()
+	scroll.name = "SelectorCancionesScroll"
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_habilitar_desplazamiento_tactil(scroll)
 	panel_derecho.add_child(scroll)
 	
 	lista_canciones_vbox = VBoxContainer.new()
@@ -1350,6 +1403,7 @@ func crear_interfaz_osu():
 	dialogo_archivo.file_mode = FileDialog.FILE_MODE_OPEN_FILES
 	dialogo_archivo.access = FileDialog.ACCESS_USERDATA if es_movil() else FileDialog.ACCESS_FILESYSTEM
 	dialogo_archivo.filters = PackedStringArray(["*.osz ; Paquetes de mapas osu!"])
+	dialogo_archivo.use_native_dialog = OS.get_name() == "Linux"
 	dialogo_archivo.size = Vector2i(660, 400)
 	dialogo_archivo.files_selected.connect(importar_paquetes_osz)
 	dialogo_archivo.canceled.connect(func():
@@ -1368,6 +1422,7 @@ func crear_interfaz_osu():
 	dialogo_skin.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	dialogo_skin.access = FileDialog.ACCESS_USERDATA if es_movil() else FileDialog.ACCESS_FILESYSTEM
 	dialogo_skin.filters = PackedStringArray(["*.osk ; Skins de osu!"])
+	dialogo_skin.use_native_dialog = OS.get_name() == "Linux"
 	dialogo_skin.size = Vector2i(660, 400)
 	dialogo_skin.file_selected.connect(_on_skin_importada)
 	dialogo_skin.canceled.connect(func():
@@ -1845,9 +1900,11 @@ func construir_panel_opciones():
 	vbox_root.add_child(cuerpo_opciones)
 
 	var scroll = ScrollContainer.new()
+	scroll.name = "OpcionesScroll"
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_habilitar_desplazamiento_tactil(scroll)
 	cuerpo_opciones.add_child(scroll)
 	
 	var lista = VBoxContainer.new()
@@ -1884,8 +1941,7 @@ func construir_panel_opciones():
 	selector_skin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	selector_skin.item_selected.connect(func(idx: int):
 		var nombre = selector_skin.get_item_text(idx)
-		skin_manager.cargar_skin(nombre)
-		skin_manager.guardar_config()
+		_cargar_skin_seleccionada(nombre)
 	)
 	fila_skin.add_child(selector_skin)
 	
@@ -1894,12 +1950,47 @@ func construir_panel_opciones():
 	btn_imp_skin.pressed.connect(func():
 		if cursor_osu != null:
 			cursor_osu.establecer_pausado(true)
-		dialogo_skin.popup_centered()
+		if OS.has_feature("android"):
+			_preparar_selector_archivos_android("osk", false)
+		else:
+			dialogo_skin.popup_centered()
 	)
 	fila_skin.add_child(btn_imp_skin)
 	_refrescar_selector_skins()
 	
 	lista.add_child(HSeparator.new())
+
+	if OS.has_feature("android"):
+		var lbl_sec_almacenamiento = Label.new()
+		lbl_sec_almacenamiento.text = "Almacenamiento del dispositivo"
+		lbl_sec_almacenamiento.modulate = Color(0.45, 0.88, 1.0)
+		lista.add_child(lbl_sec_almacenamiento)
+		secciones_opciones.append(lbl_sec_almacenamiento)
+
+		lbl_estado_almacenamiento = Label.new()
+		lbl_estado_almacenamiento.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lista.add_child(lbl_estado_almacenamiento)
+
+		var btn_acceso_almacenamiento = Button.new()
+		btn_acceso_almacenamiento.text = "Permitir acceso a /storage"
+		btn_acceso_almacenamiento.pressed.connect(func():
+			if BeatpulseStorage.tiene_acceso_publico():
+				_actualizar_estado_almacenamiento()
+			elif not BeatpulseStorage.admite_almacenamiento_publico():
+				lbl_estado_almacenamiento.text = (
+					"Esta versión de Android no permite el acceso amplio. "
+					+ "Puedes seguir importando desde el explorador integrado."
+				)
+			elif not BeatpulseStorage.solicitar_acceso_publico():
+				lbl_estado_almacenamiento.text = "No se pudo abrir el permiso de almacenamiento de Android."
+			else:
+				lbl_estado_almacenamiento.text = (
+					"Activa «Permitir administrar todos los archivos» en Ajustes y vuelve a Beatpulse. "
+					+ "El explorador integrado funciona aunque no concedas este permiso."
+				)
+		)
+		lista.add_child(btn_acceso_almacenamiento)
+		_actualizar_estado_almacenamiento()
 	
 	# --- Sección Cursor ---
 	var lbl_sec_cur = Label.new()
@@ -1978,8 +2069,33 @@ func construir_panel_opciones():
 	)
 	fila_fps.add_child(selector_fps)
 	_refrescar_selector_fps()
+	var fila_vsync = HBoxContainer.new()
+	fila_vsync.add_theme_constant_override("separation", 12)
+	lista.add_child(fila_vsync)
+	var lbl_vsync_modo = Label.new()
+	lbl_vsync_modo.text = "Modo de presentación"
+	lbl_vsync_modo.custom_minimum_size = Vector2(190, 0)
+	lbl_vsync_modo.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	fila_vsync.add_child(lbl_vsync_modo)
+	selector_vsync = OptionButton.new()
+	selector_vsync.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	selector_vsync.item_selected.connect(func(indice: int):
+		var modo: Variant = selector_vsync.get_item_metadata(indice)
+		if not modo is String:
+			push_error("La opción de presentación no contiene un modo válido")
+			return
+		skin_manager.establecer_modo_vsync(modo)
+	)
+	fila_vsync.add_child(selector_vsync)
+	_refrescar_selector_vsync()
 	var lbl_fps_ayuda = Label.new()
-	lbl_fps_ayuda.text = "VSync sincroniza con el monitor y suele dar mejor cadencia. Ilimitados puede saturar recursos; los demás valores fijan un máximo."
+	if OS.has_feature("android"):
+		lbl_fps_ayuda.text = (
+			"Ilimitados elimina el tope interno y solicita el refresco máximo del móvil; "
+			+ "el FPS visible no puede superar los Hz físicos de la pantalla. VSync sigue siendo independiente."
+		)
+	else:
+		lbl_fps_ayuda.text = "VSync limita al monitor; Mailbox permite más FPS sin tearing; Desactivado puede causar tearing. El límite de FPS se ajusta aparte."
 	lbl_fps_ayuda.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl_fps_ayuda.modulate = Color(0.65, 0.72, 0.84)
 	lista.add_child(lbl_fps_ayuda)
@@ -1992,6 +2108,30 @@ func construir_panel_opciones():
 			var m = biblioteca_mapas[indice_mapa_sel]
 			cargar_fondo_desde_osz(m["ruta"], m["dificultades"][indice_dif_sel]["archivo"])
 	)
+	var fila_aspecto_video = HBoxContainer.new()
+	fila_aspecto_video.add_theme_constant_override("separation", 12)
+	lista.add_child(fila_aspecto_video)
+	var lbl_aspecto_video = Label.new()
+	lbl_aspecto_video.text = "Aspecto del video"
+	lbl_aspecto_video.custom_minimum_size = Vector2(190, 0)
+	lbl_aspecto_video.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	fila_aspecto_video.add_child(lbl_aspecto_video)
+	var selector_aspecto_video = OptionButton.new()
+	selector_aspecto_video.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	selector_aspecto_video.add_item("Proporción original")
+	selector_aspecto_video.set_item_metadata(0, "original")
+	selector_aspecto_video.add_item("Estirar a pantalla")
+	selector_aspecto_video.set_item_metadata(1, "stretch")
+	selector_aspecto_video.item_selected.connect(func(indice: int):
+		var modo: Variant = selector_aspecto_video.get_item_metadata(indice)
+		if not modo is String:
+			push_error("La opción de aspecto de video no contiene un modo válido")
+			return
+		if skin_manager.establecer_modo_aspecto_video(modo):
+			_aplicar_modo_aspecto_video()
+	)
+	fila_aspecto_video.add_child(selector_aspecto_video)
+	selector_aspecto_video.select(1 if skin_manager.modo_aspecto_video == "stretch" else 0)
 	if not OS.has_feature("web") and not OS.has_feature("android") and not OS.has_feature("ios"):
 		var fila_resolucion = HBoxContainer.new()
 		fila_resolucion.add_theme_constant_override("separation", 12)
@@ -2076,7 +2216,10 @@ func construir_panel_opciones():
 	contenido_lateral.add_child(lbl_indicacion_lateral)
 	contenido_lateral.add_child(HSeparator.new())
 
-	var nombres_secciones = ["Controles", "Skin", "Cursor", "Jugabilidad", "Gráficos", "Audio"]
+	var nombres_secciones = ["Controles", "Skin"]
+	if OS.has_feature("android"):
+		nombres_secciones.append("Almacenamiento")
+	nombres_secciones.append_array(["Cursor", "Jugabilidad", "Gráficos", "Audio"])
 	for i in range(secciones_opciones.size()):
 		var boton_seccion = Button.new()
 		boton_seccion.text = nombres_secciones[i]
@@ -2210,12 +2353,18 @@ func _agregar_slider_opcion(padre: VBoxContainer, texto: String, v_min: float, v
 	)
 	slider.focus_exited.connect(_guardar_config_opciones)
 
-func _agregar_toggle_opcion(padre: VBoxContainer, texto: String, inicial: bool, al_cambiar: Callable):
+func _agregar_toggle_opcion(
+	padre: VBoxContainer,
+	texto: String,
+	inicial: bool,
+	al_cambiar: Callable
+) -> CheckButton:
 	var chk = CheckButton.new()
 	chk.text = texto
 	chk.button_pressed = inicial
 	chk.toggled.connect(al_cambiar)
 	padre.add_child(chk)
+	return chk
 
 func _refrescar_selector_skins():
 	if selector_skin == null or skin_manager == null:
@@ -2229,12 +2378,138 @@ func _refrescar_selector_skins():
 			idx_sel = i
 	selector_skin.select(idx_sel)
 
+func _cargar_skin_seleccionada(nombre: String) -> void:
+	if selector_skin != null:
+		selector_skin.disabled = true
+	await skin_manager.cargar_skin_progresivamente(nombre)
+	skin_manager.guardar_config()
+	_refrescar_selector_skins()
+	if selector_skin != null:
+		selector_skin.disabled = false
+
+
+func _configurar_selector_archivos_android() -> void:
+	if not Engine.has_singleton("BeatpulseVideo"):
+		return
+	_plugin_android_archivos = Engine.get_singleton("BeatpulseVideo")
+	if _plugin_android_archivos.has_signal("file_picker_completed"):
+		_plugin_android_archivos.file_picker_completed.connect(_on_selector_archivos_android_completado)
+	if _plugin_android_archivos.has_signal("file_picker_error"):
+		_plugin_android_archivos.file_picker_error.connect(_on_selector_archivos_android_error)
+
+
+func _abrir_selector_archivos_android(extension: String, permitir_multiple: bool) -> void:
+	if _plugin_android_archivos == null:
+		_on_selector_archivos_android_error("El selector de archivos de Android no está incluido en esta exportación.")
+		return
+	_tipo_importacion_android = extension
+	var directorio := ProjectSettings.globalize_path(BeatpulseStorage.directorio_importados())
+	var error_directorio := DirAccess.make_dir_recursive_absolute(directorio)
+	if error_directorio != OK:
+		_on_selector_archivos_android_error(
+			"No se pudo preparar la carpeta de importación (error %d)." % error_directorio
+		)
+		return
+	if not bool(_plugin_android_archivos.openDocumentPicker(
+		directorio,
+		extension,
+		permitir_multiple
+	)):
+		_on_selector_archivos_android_error("Ya hay un selector de archivos abierto.")
+
+
+func _preparar_selector_archivos_android(extension: String, permitir_multiple: bool) -> void:
+	if _plugin_android_archivos == null:
+		_on_selector_archivos_android_error("El selector de archivos de Android no está incluido en esta exportación.")
+		return
+	if lbl_info_sel != null:
+		lbl_info_sel.text = (
+			"Selecciona el archivo en el explorador del sistema. "
+			+ "Sin permiso de almacenamiento, se importará al espacio privado de Beatpulse."
+		)
+	_abrir_selector_archivos_android(extension, permitir_multiple)
+
+func _actualizar_estado_almacenamiento() -> void:
+	var tiene_acceso := BeatpulseStorage.tiene_acceso_publico()
+	if lbl_estado_almacenamiento != null:
+		if tiene_acceso:
+			lbl_estado_almacenamiento.text = (
+				"Acceso activo. Mapas y skins se guardan en "
+				+ "/storage/emulated/0/Beatpulse/mapas y /storage/emulated/0/Beatpulse/skins."
+			)
+		else:
+			lbl_estado_almacenamiento.text = (
+				"Usa el explorador integrado para importar archivos. "
+				+ "Sin permiso amplio, Beatpulse los guarda en su espacio privado."
+			)
+	if tiene_acceso and not jugando:
+		var raiz_publica := BeatpulseStorage.directorio_publico()
+		for subdirectorio in ["mapas", "skins", "importados"]:
+			var ruta := ProjectSettings.globalize_path(raiz_publica.path_join(subdirectorio))
+			var error_directorio := DirAccess.make_dir_recursive_absolute(ruta)
+			if error_directorio != OK:
+				var mensaje := "No se pudo preparar %s (error %d)." % [ruta, error_directorio]
+				push_error(mensaje)
+				if lbl_estado_almacenamiento != null:
+					lbl_estado_almacenamiento.text = mensaje
+				return
+	if tiene_acceso == _acceso_publico_almacenamiento_anterior:
+		return
+	_acceso_publico_almacenamiento_anterior = tiene_acceso
+	if not jugando:
+		escanear_biblioteca()
+		if skin_manager != null:
+			_refrescar_selector_skins()
+
+func _on_selector_archivos_android_completado(extension: String, rutas_json: String) -> void:
+	if extension != _tipo_importacion_android:
+		return
+	_tipo_importacion_android = ""
+	var rutas = JSON.parse_string(rutas_json)
+	if typeof(rutas) != TYPE_ARRAY:
+		if extension == "image":
+			_perfil_para_foto = ""
+		_on_selector_archivos_android_error("El selector del sistema devolvió una lista de archivos inválida.")
+		return
+	var importados := PackedStringArray()
+	for ruta in rutas:
+		if typeof(ruta) == TYPE_STRING and FileAccess.file_exists(str(ruta)):
+			importados.append(str(ruta))
+	if extension == "osz" and not importados.is_empty():
+		importar_paquetes_osz(importados)
+	elif extension == "osk":
+		for ruta in importados:
+			_on_skin_importada(ruta)
+	elif extension == "image":
+		if importados.is_empty():
+			_perfil_para_foto = ""
+		else:
+			_on_foto_seleccionada(importados[0])
+	for ruta in importados:
+		DirAccess.remove_absolute(str(ruta))
+	if importados.is_empty() and lbl_info_sel != null:
+		lbl_info_sel.text = "No se seleccionaron archivos para importar."
+	if cursor_osu != null:
+		cursor_osu.establecer_pausado(false)
+		cursor_osu.reafirmar_estado()
+
+
+func _on_selector_archivos_android_error(mensaje: String) -> void:
+	if _tipo_importacion_android == "image":
+		_perfil_para_foto = ""
+	_tipo_importacion_android = ""
+	push_error(mensaje)
+	if lbl_info_sel != null:
+		lbl_info_sel.text = mensaje
+	if cursor_osu != null:
+		cursor_osu.establecer_pausado(false)
+		cursor_osu.reafirmar_estado()
+
+
 func _on_skin_importada(ruta: String):
 	var nombre = skin_manager.importar_osk(ruta)
 	if nombre != "":
-		skin_manager.cargar_skin(nombre)
-		skin_manager.guardar_config()
-		_refrescar_selector_skins()
+		await _cargar_skin_seleccionada(nombre)
 
 func mostrar_menu_principal():
 	panel_menu_principal.visible = true
@@ -2294,6 +2569,7 @@ func mostrar_opciones():
 	_refrescar_selector_skins()
 	_refrescar_selector_resoluciones()
 	_refrescar_selector_fps()
+	_refrescar_selector_vsync()
 	panel_opciones.visible = true
 
 func _refrescar_selector_fps():
@@ -2301,7 +2577,6 @@ func _refrescar_selector_fps():
 		return
 	selector_fps.clear()
 	var opciones = [
-		{"texto": "VSync (recomendado)", "modo": "vsync"},
 		{"texto": "Ilimitados", "modo": "unlimited"},
 		{"texto": "30 FPS", "modo": "30"},
 		{"texto": "60 FPS", "modo": "60"},
@@ -2319,6 +2594,22 @@ func _refrescar_selector_fps():
 		if opcion["modo"] == skin_manager.modo_fps:
 			selector_fps.select(indice)
 
+func _refrescar_selector_vsync():
+	if selector_vsync == null or skin_manager == null:
+		return
+	selector_vsync.clear()
+	var opciones = [
+		{"texto": "VSync", "modo": "enabled"},
+		{"texto": "Mailbox", "modo": "mailbox"},
+		{"texto": "Desactivado", "modo": "disabled"}
+	]
+	for opcion in opciones:
+		selector_vsync.add_item(opcion["texto"])
+		var indice = selector_vsync.item_count - 1
+		selector_vsync.set_item_metadata(indice, opcion["modo"])
+		if opcion["modo"] == skin_manager.modo_vsync:
+			selector_vsync.select(indice)
+
 func _refrescar_selector_resoluciones():
 	if selector_resolucion == null or skin_manager == null:
 		return
@@ -2333,9 +2624,16 @@ func _refrescar_selector_resoluciones():
 # --- PEGA LA PARTE 2 DE juego.gd DEBAJO DE ESTA LÍNEA ---
 func importar_paquetes_osz(rutas: PackedStringArray):
 	var ultimo_importado = ""
+	var directorio_destino := BeatpulseStorage.directorio_mapas_importacion()
+	var error_directorio := DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path(directorio_destino)
+	)
+	if error_directorio != OK:
+		push_error("No se pudo preparar la carpeta de mapas (error %d)." % error_directorio)
+		return
 	for r in rutas:
 		var ruta_global = ProjectSettings.globalize_path(r)
-		var destino = "user://mapas/" + ruta_global.get_file()
+		var destino = "%s/%s" % [directorio_destino, ruta_global.get_file()]
 		var bytes = FileAccess.get_file_as_bytes(ruta_global)
 		if bytes.size() > 0:
 			var f = FileAccess.open(destino, FileAccess.WRITE)
@@ -2343,20 +2641,32 @@ func importar_paquetes_osz(rutas: PackedStringArray):
 				f.store_buffer(bytes)
 				f.close()
 				ultimo_importado = destino
+			else:
+				push_error("No se pudo guardar el mapa importado: %s" % destino)
 	escanear_biblioteca(ultimo_importado)
 
 func escanear_biblioteca(seleccionar_ruta: String = ""):
 	biblioteca_mapas.clear()
-	var dir = DirAccess.open("user://mapas")
-	if dir != null:
+	var archivos_vistos: Dictionary = {}
+	for ruta_directorio in BeatpulseStorage.directorios_mapas():
+		var dir = DirAccess.open(ruta_directorio)
+		if dir == null:
+			continue
 		dir.list_dir_begin()
 		var nombre = dir.get_next()
 		while nombre != "":
-			if not dir.current_is_dir() and nombre.to_lower().ends_with(".osz"):
-				var info = leer_metadatos_osz("user://mapas/" + nombre)
+			if (
+				not dir.current_is_dir()
+				and nombre.to_lower().ends_with(".osz")
+				and not archivos_vistos.has(nombre.to_lower())
+			):
+				var ruta_mapa := "%s/%s" % [ruta_directorio, nombre]
+				var info = leer_metadatos_osz(ruta_mapa)
 				if info != null:
 					biblioteca_mapas.append(info)
+					archivos_vistos[nombre.to_lower()] = true
 			nombre = dir.get_next()
+		dir.list_dir_end()
 			
 	biblioteca_mapas.sort_custom(func(a, b): return a["titulo"].naturalnocasecmp_to(b["titulo"]) < 0)
 	
@@ -2473,6 +2783,7 @@ func leer_metadatos_osz(ruta: String):
 func construir_lista_visual():
 	if lista_canciones_vbox == null:
 		return
+	_etiquetas_ranking_global.clear()
 	for hijo in lista_canciones_vbox.get_children():
 		hijo.queue_free()
 
@@ -2604,6 +2915,24 @@ func construir_lista_visual():
 				btn_dif.pressed.connect(_on_clic_dificultad.bind(i, j))
 				fila_dificultad.add_child(btn_dif)
 
+				var placa_global := Label.new()
+				placa_global.name = "RankingGlobalDificultad_%d" % j
+				placa_global.text = "…"
+				placa_global.custom_minimum_size.x = 46
+				placa_global.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+				placa_global.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+				placa_global.add_theme_font_size_override("font_size", 11)
+				placa_global.modulate = Color(0.53, 0.79, 1.0)
+				fila_dificultad.add_child(placa_global)
+				var clave_global := _clave_global_dificultad(mapa, d)
+				if clave_global.is_empty():
+					placa_global.text = "—"
+					placa_global.tooltip_text = "No se pudo identificar la dificultad"
+				else:
+					_etiquetas_ranking_global[clave_global] = placa_global
+					if red != null and perfil_manager != null:
+						red.solicitar_ranking_global(clave_global, perfil_manager.id_activo)
+
 				var rango = _obtener_rango_mejor_dificultad(mapa, d)
 				var color_rango = RankingMgr.color_rango(rango) if rango != "" else Color(0.42, 0.5, 0.62)
 				var placa_rango = PanelContainer.new()
@@ -2697,6 +3026,7 @@ func _obtener_rango_mejor_dificultad(mapa: Dictionary, dificultad: Dictionary) -
 func _actualizar_resumen_mejor_dificultad(mapa: Dictionary, dificultad: Dictionary):
 	if lbl_rango_personal_sel == null:
 		return
+	_actualizar_ranking_global_dificultad(mapa, dificultad)
 	var mejor = _obtener_mejor_resultado_dificultad(mapa, dificultad)
 	if mejor.is_empty():
 		lbl_rango_personal_sel.text = "—"
@@ -2712,6 +3042,135 @@ func _actualizar_resumen_mejor_dificultad(mapa: Dictionary, dificultad: Dictiona
 		float(mejor.get("accuracy", 0.0)) * 100.0,
 		int(mejor.get("max_combo", 0))
 	]
+
+
+func _actualizar_ranking_global_dificultad(mapa: Dictionary, dificultad: Dictionary) -> void:
+	if lbl_ranking_global_sel == null:
+		return
+	var clave := _clave_global_dificultad(mapa, dificultad)
+	if clave.is_empty():
+		lbl_ranking_global_sel.text = "Ranking global: archivo de mapa no disponible"
+		return
+	if red == null or perfil_manager == null:
+		lbl_ranking_global_sel.text = "Ranking global no disponible"
+		return
+	lbl_ranking_global_sel.text = "Consultando ranking global..."
+	red.solicitar_ranking_global(clave, perfil_manager.id_activo)
+
+
+func _clave_global_dificultad(mapa: Dictionary, dificultad: Dictionary) -> String:
+	var clave := str(dificultad.get("hash_sha256", mapa.get("hash_sha256", ""))).to_lower()
+	if clave.length() == 64:
+		return clave
+	if mapa.is_empty() or dificultad.is_empty():
+		return ""
+	return _calcular_hash_dificultad(
+		str(mapa.get("ruta", "")),
+		str(dificultad.get("archivo", ""))
+	)
+
+
+func _on_ranking_global_recibido(
+	clave: String,
+	entradas: Array,
+	puesto_local: int,
+	puntuacion_local: int
+) -> void:
+	_actualizar_placa_ranking_global(clave, entradas, puesto_local, puntuacion_local)
+	if lbl_ranking_global_sel == null or clave != _clave_global_dificultad_actual():
+		return
+	var lineas := PackedStringArray()
+	for indice in range(mini(3, entradas.size())):
+		if typeof(entradas[indice]) != TYPE_DICTIONARY:
+			continue
+		var entrada_global: Dictionary = entradas[indice]
+		var marca := " (tú)" if str(entrada_global.get("player_id", "")) == perfil_manager.id_activo else ""
+		lineas.append("#%d  %s%s  ·  %s" % [
+			int(entrada_global.get("rank", indice + 1)),
+			str(entrada_global.get("name", "Jugador")),
+			marca,
+			RankingMgr.formatear_score(int(entrada_global.get("score", 0)))
+		])
+	if puesto_local > 3:
+		lineas.append("Tú: #%d  ·  %s" % [
+			puesto_local,
+			RankingMgr.formatear_score(puntuacion_local)
+		])
+	lbl_ranking_global_sel.text = (
+		"\n".join(lineas)
+		if not lineas.is_empty()
+		else "Aún no hay puntuaciones globales"
+	)
+
+
+func _on_ranking_global_actualizado(clave: String, puesto: int, score: int) -> void:
+	var etiqueta: Label = _etiquetas_ranking_global.get(clave)
+	if etiqueta != null:
+		etiqueta.text = "#%d" % puesto
+		etiqueta.tooltip_text = "Guardado: puesto global #%d · %s" % [
+			puesto,
+			RankingMgr.formatear_score(score)
+		]
+	if lbl_ranking_global_sel != null and clave == _clave_global_dificultad_actual():
+		lbl_ranking_global_sel.text = "Puesto global #%d  ·  %s" % [
+			puesto,
+			RankingMgr.formatear_score(score)
+		]
+	if (
+		panel_resultados != null
+		and panel_resultados.visible
+		and lbl_res_subtitulo != null
+		and not partida_perdida
+	):
+		lbl_res_subtitulo.text = "NIVEL COMPLETADO  ·  PUESTO GLOBAL #%d" % puesto
+	if red != null and perfil_manager != null:
+		red.solicitar_ranking_global(clave, perfil_manager.id_activo)
+
+
+func _on_error_ranking_global(clave: String, mensaje: String) -> void:
+	var etiqueta: Label = _etiquetas_ranking_global.get(clave)
+	if etiqueta != null:
+		etiqueta.text = "!"
+		etiqueta.tooltip_text = "Ranking global: %s" % mensaje
+	if lbl_ranking_global_sel != null and clave == _clave_global_dificultad_actual():
+		lbl_ranking_global_sel.text = "Ranking global: %s" % mensaje
+
+
+func _actualizar_placa_ranking_global(
+	clave: String,
+	entradas: Array,
+	puesto_local: int,
+	puntuacion_local: int
+) -> void:
+	var etiqueta: Label = _etiquetas_ranking_global.get(clave)
+	if etiqueta == null:
+		return
+	if puesto_local > 0:
+		etiqueta.text = "#%d" % puesto_local
+		etiqueta.tooltip_text = "Tu puesto global #%d · %s" % [
+			puesto_local,
+			RankingMgr.formatear_score(puntuacion_local)
+		]
+	elif not entradas.is_empty() and typeof(entradas[0]) == TYPE_DICTIONARY:
+		var primera: Dictionary = entradas[0]
+		etiqueta.text = "—"
+		etiqueta.tooltip_text = "Líder: %s · %s" % [
+			str(primera.get("name", "Jugador")),
+			RankingMgr.formatear_score(int(primera.get("score", 0)))
+		]
+	else:
+		etiqueta.text = "—"
+		etiqueta.tooltip_text = "Sin puntuaciones globales"
+
+
+func _clave_global_dificultad_actual() -> String:
+	if indice_mapa_sel < 0 or indice_mapa_sel >= biblioteca_mapas.size():
+		return ""
+	var mapa: Dictionary = biblioteca_mapas[indice_mapa_sel]
+	var dificultades: Array = mapa.get("dificultades", [])
+	if indice_dif_sel < 0 or indice_dif_sel >= dificultades.size():
+		return ""
+	return _clave_global_dificultad(mapa, dificultades[indice_dif_sel])
 
 func _on_clic_dificultad(idx_mapa: int, idx_dif: int):
 	if _seleccionando_mapa_mj:
@@ -2789,9 +3248,10 @@ func cargar_solo_audio_osz(ruta_zip: String, archivo_osu_interno: String):
 
 # --- PEGA LA PARTE 3 DE juego.gd DEBAJO DE ESTA LÍNEA ---
 func cargar_fondo_desde_osz(ruta_zip: String, archivo_osu_interno: String):
-	detener_video()
+	fondo_sprite.texture = null
 	var zip = ZIPReader.new()
 	if zip.open(ruta_zip) != OK:
+		detener_video()
 		return
 	var texto_osu = zip.read_file(archivo_osu_interno).get_string_from_utf8()
 	var seccion = ""
@@ -2815,33 +3275,62 @@ func cargar_fondo_desde_osz(ruta_zip: String, archivo_osu_interno: String):
 					nombre_video = nombre
 			elif nombre_fondo == "":
 				nombre_fondo = nombre
+
+	var ruta_video_mapa := ""
+	if nombre_video != "":
+		for archivo in zip.get_files():
+			if archivo.get_file().to_lower() == nombre_video.get_file().to_lower():
+				ruta_video_mapa = archivo
+				break
+	var conservar_video_actual := (
+		video_activo
+		and not ruta_video_mapa.is_empty()
+		and video_ruta_zip_actual == ruta_zip
+		and video_archivo_actual == ruta_video_mapa
+	)
+	if not conservar_video_actual:
+		detener_video()
 	
 	if nombre_fondo != "":
-		for f in zip.get_files():
-			if f.get_file().to_lower() == nombre_fondo.get_file().to_lower():
-				var bytes = zip.read_file(f)
-				var img = Image.new()
-				var ext = f.get_extension().to_lower()
-				var err = ERR_FILE_UNRECOGNIZED
-				if ext == "jpg" or ext == "jpeg":
-					err = img.load_jpg_from_buffer(bytes)
-				elif ext == "png":
-					err = img.load_png_from_buffer(bytes)
-				elif ext == "webp":
-					err = img.load_webp_from_buffer(bytes)
-				if err == OK:
-					fondo_sprite.texture = ImageTexture.create_from_image(img)
-					ajustar_fondo_a_pantalla()
+		var archivos_zip := zip.get_files()
+		var nombre_normalizado := nombre_fondo.replace("\\", "/").to_lower()
+		var ruta_imagen := ""
+		for archivo in archivos_zip:
+			if archivo.replace("\\", "/").to_lower() == nombre_normalizado:
+				ruta_imagen = archivo
 				break
-	
-	if nombre_video != "":
-		var ruta_real = ""
-		for f in zip.get_files():
-			if f.get_file().to_lower() == nombre_video.get_file().to_lower():
-				ruta_real = f
-				break
-		if ruta_real != "":
-			preparar_video(ruta_zip, ruta_real)
+		if ruta_imagen == "":
+			for archivo in archivos_zip:
+				if archivo.get_file().to_lower() == nombre_fondo.get_file().to_lower():
+					ruta_imagen = archivo
+					break
+		if ruta_imagen != "":
+			var bytes := zip.read_file(ruta_imagen)
+			var imagen := Image.new()
+			var extension := ruta_imagen.get_extension().to_lower()
+			var error := ERR_FILE_UNRECOGNIZED
+			match extension:
+				"jpg", "jpeg":
+					error = imagen.load_jpg_from_buffer(bytes)
+				"png":
+					error = imagen.load_png_from_buffer(bytes)
+				"webp":
+					error = imagen.load_webp_from_buffer(bytes)
+				"bmp":
+					error = imagen.load_bmp_from_buffer(bytes)
+				"tga":
+					error = imagen.load_tga_from_buffer(bytes)
+			if error == OK and not imagen.is_empty():
+				fondo_sprite.texture = ImageTexture.create_from_image(imagen)
+				fondo_sprite.visible = true
+				ajustar_fondo_a_pantalla()
+				_actualizar_fondo_selector()
+
+	if not ruta_video_mapa.is_empty():
+		if conservar_video_actual:
+			ajustar_video_a_pantalla()
+		else:
+			preparar_video(ruta_zip, ruta_video_mapa)
 	zip.close()
 
 func preparar_video(ruta_zip: String, nombre_video: String):
@@ -2859,7 +3348,13 @@ func preparar_video(ruta_zip: String, nombre_video: String):
 		reproducir_video(ruta_zip, nombre_video)
 		return
 	if not VideoMgr.ffmpeg_disponible():
-		mostrar_aviso_video("Video no soportado en este dispositivo")
+		if OS.has_feature("android"):
+			mostrar_aviso_video(
+				"Android no reconoce el contenedor .%s; prueba con MP4/H.264." %
+				nombre_video.get_extension().to_lower()
+			)
+		else:
+			mostrar_aviso_video("Instala FFmpeg para reproducir este formato de video.")
 		return
 	video_pendiente = {"ruta": ruta_zip, "video": nombre_video}
 	mostrar_aviso_video("Preparando video...")
@@ -2890,6 +3385,10 @@ func reproducir_video(ruta_zip: String, nombre_video: String):
 		video_player.stream = stream
 		video_player.visible = true
 		video_activo = true
+		video_ruta_zip_actual = ruta_zip
+		video_archivo_actual = nombre_video
+		_actualizar_fondo_video_negro()
+		_actualizar_fondo_selector()
 		ajustar_video_a_pantalla()
 		video_player.play()
 		ocultar_aviso_video()
@@ -2907,6 +3406,9 @@ func reproducir_video(ruta_zip: String, nombre_video: String):
 			video_es_android = false
 			return
 		video_activo = true
+		video_ruta_zip_actual = ruta_zip
+		video_archivo_actual = nombre_video
+		_actualizar_fondo_selector()
 		ajustar_video_a_pantalla()
 		video_player_android.play()
 		ocultar_aviso_video()
@@ -2921,6 +3423,9 @@ func reproducir_video(ruta_zip: String, nombre_video: String):
 		video_player_nativo.stream = stream_nat
 		video_player_nativo.visible = true
 		video_activo = true
+		video_ruta_zip_actual = ruta_zip
+		video_archivo_actual = nombre_video
+		_actualizar_fondo_selector()
 		ajustar_video_a_pantalla()
 		video_player_nativo.play()
 		ocultar_aviso_video()
@@ -2930,6 +3435,12 @@ func detener_video():
 	video_activo = false
 	video_es_nativo = false
 	video_es_android = false
+	video_ruta_zip_actual = ""
+	video_archivo_actual = ""
+	_aspecto_video_nativo_pendiente = false
+	_tiempo_reintento_aspecto_video = 0.0
+	_actualizar_fondo_video_negro()
+	_actualizar_fondo_selector()
 	if video_player != null:
 		video_player.stop()
 		video_player.visible = false
@@ -2954,7 +3465,19 @@ func _on_android_video_error(message: String) -> void:
 	video_es_android = false
 	if video_player_android != null:
 		video_player_android.visible = false
+	_actualizar_fondo_video_negro()
+	_actualizar_fondo_selector()
 	mostrar_aviso_video(message)
+
+func _actualizar_fondo_selector() -> void:
+	var hay_fondo_mapa := (
+		(fondo_sprite != null and fondo_sprite.texture != null)
+		or video_activo
+	)
+	if fondo_selector_skin != null:
+		fondo_selector_skin.visible = not hay_fondo_mapa and fondo_selector_skin.texture != null
+	if fondo_menu_skin != null:
+		fondo_menu_skin.visible = not hay_fondo_mapa and fondo_menu_skin.texture != null
 
 func ajustar_video_a_pantalla():
 	var tam_pant = get_viewport_rect().size
@@ -2967,6 +3490,55 @@ func ajustar_video_a_pantalla():
 	if video_player_android != null:
 		video_player_android.position = Vector2.ZERO
 		video_player_android.size = tam_pant
+	if fondo_video_negro != null:
+		fondo_video_negro.position = Vector2.ZERO
+		fondo_video_negro.size = tam_pant
+	_aplicar_modo_aspecto_video()
+	_actualizar_fondo_video_negro()
+
+func _actualizar_fondo_video_negro() -> void:
+	if fondo_video_negro != null:
+		fondo_video_negro.visible = video_activo
+
+func _aplicar_modo_aspecto_video() -> void:
+	if skin_manager == null:
+		return
+	var modo_estirado := skin_manager.modo_aspecto_video == "stretch"
+	if video_es_android and video_player_android != null:
+		video_player_android.stretch_mode = (
+			TextureRect.STRETCH_SCALE if modo_estirado else TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		)
+		return
+	if not video_activo:
+		return
+	var reproductor: VideoStreamPlayer = _reproductor_video_actual()
+	if reproductor == null:
+		return
+	reproductor.expand = true
+	if modo_estirado:
+		reproductor.position = Vector2.ZERO
+		reproductor.size = get_viewport_rect().size
+		_aspecto_video_nativo_pendiente = false
+		return
+	var textura_video := reproductor.get_video_texture()
+	if textura_video == null:
+		_aspecto_video_nativo_pendiente = true
+		return
+	var tam_video := Vector2(textura_video.get_size())
+	if tam_video.x <= 0.0 or tam_video.y <= 0.0:
+		_aspecto_video_nativo_pendiente = true
+		return
+	var rect_video := _calcular_rect_video_proporcional(tam_video, get_viewport_rect().size)
+	reproductor.position = rect_video.position
+	reproductor.size = rect_video.size
+	_aspecto_video_nativo_pendiente = false
+
+func _calcular_rect_video_proporcional(tam_video: Vector2, tam_pantalla: Vector2) -> Rect2:
+	if tam_video.x <= 0.0 or tam_video.y <= 0.0 or tam_pantalla.x <= 0.0 or tam_pantalla.y <= 0.0:
+		return Rect2(Vector2.ZERO, tam_pantalla)
+	var escala := minf(tam_pantalla.x / tam_video.x, tam_pantalla.y / tam_video.y)
+	var tam_ajustado := tam_video * escala
+	return Rect2((tam_pantalla - tam_ajustado) * 0.5, tam_ajustado)
 
 func mostrar_aviso_video(texto: String):
 	if lbl_estado_video == null:
@@ -3853,6 +4425,28 @@ func construir_panel_resultados():
 	seccion_ranking_resultados.add_theme_constant_override("separation", 6)
 	detalles.add_child(seccion_ranking_resultados)
 
+	seccion_resultados_online = VBoxContainer.new()
+	seccion_resultados_online.name = "ResultadosMultijugadorOnline"
+	seccion_resultados_online.add_theme_constant_override("separation", 4)
+	seccion_ranking_resultados.add_child(seccion_resultados_online)
+
+	var titulo_online := Label.new()
+	titulo_online.text = "RESULTADO DE LA SALA"
+	titulo_online.add_theme_font_size_override("font_size", 14)
+	titulo_online.modulate = Color(0.8, 0.88, 1.0)
+	seccion_resultados_online.add_child(titulo_online)
+
+	lbl_resultados_online_estado = Label.new()
+	lbl_resultados_online_estado.name = "EstadoResultadosOnline"
+	lbl_resultados_online_estado.add_theme_font_size_override("font_size", 12)
+	lbl_resultados_online_estado.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	seccion_resultados_online.add_child(lbl_resultados_online_estado)
+
+	lista_resultados_online = VBoxContainer.new()
+	lista_resultados_online.name = "ListaResultadosOnline"
+	lista_resultados_online.add_theme_constant_override("separation", 3)
+	seccion_resultados_online.add_child(lista_resultados_online)
+
 	var lbl_top = Label.new()
 	lbl_top.text = "MEJORES PUNTUACIONES"
 	lbl_top.add_theme_font_size_override("font_size", 14)
@@ -3860,8 +4454,10 @@ func construir_panel_resultados():
 	seccion_ranking_resultados.add_child(lbl_top)
 	
 	var scroll = ScrollContainer.new()
+	scroll.name = "ResultadosRankingScroll"
 	scroll.custom_minimum_size = Vector2(0, 108)
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_habilitar_desplazamiento_tactil(scroll)
 	seccion_ranking_resultados.add_child(scroll)
 	
 	lista_res_ranking = VBoxContainer.new()
@@ -4035,7 +4631,9 @@ func construir_panel_ranking():
 	hbox_modo.add_child(btn_rank_modo_todos)
 	
 	var scroll = ScrollContainer.new()
+	scroll.name = "RankingScroll"
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_habilitar_desplazamiento_tactil(scroll)
 	vbox.add_child(scroll)
 	
 	lista_rank_vbox = VBoxContainer.new()
@@ -4088,8 +4686,10 @@ func construir_panel_perfiles():
 	vbox.add_child(titulo)
 	
 	var scroll = ScrollContainer.new()
+	scroll.name = "PerfilesScroll"
 	scroll.custom_minimum_size = Vector2(0, 300)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_habilitar_desplazamiento_tactil(scroll)
 	vbox.add_child(scroll)
 	
 	lista_perfiles_vbox = VBoxContainer.new()
@@ -4203,7 +4803,10 @@ func _fila_perfil(p: Dictionary) -> Control:
 		_perfil_para_foto = p.get("id", "")
 		if cursor_osu != null:
 			cursor_osu.establecer_pausado(true)
-		_abrir_dialogo_foto()
+		if OS.has_feature("android"):
+			_preparar_selector_archivos_android("image", false)
+		else:
+			_abrir_dialogo_foto()
 	)
 	hbox.add_child(btn_foto)
 	
@@ -4323,12 +4926,14 @@ func mostrar_perfiles():
 
 func construir_panel_multijugador():
 	panel_multijugador = Control.new()
+	panel_multijugador.name = "PanelMultijugador"
 	panel_multijugador.set_anchors_preset(Control.PRESET_FULL_RECT)
 	panel_multijugador.visible = false
 	capa_ui.add_child(panel_multijugador)
 	
 	var fondo = ColorRect.new()
-	fondo.color = Color(0.0, 0.0, 0.0, 0.78)
+	fondo.name = "FondoMultijugador"
+	fondo.color = Color(0.005, 0.012, 0.026, 0.88)
 	fondo.set_anchors_preset(Control.PRESET_FULL_RECT)
 	panel_multijugador.add_child(fondo)
 	
@@ -4337,21 +4942,37 @@ func construir_panel_multijugador():
 	panel_multijugador.add_child(centro)
 	
 	var panel = PanelContainer.new()
-	panel.custom_minimum_size = Vector2(minf(560.0, maxf(360.0, get_viewport_rect().size.x - 32.0)), 0)
-	panel.add_theme_stylebox_override("panel", crear_estilo_tarjeta(Color(0.07, 0.08, 0.13, 0.96), Color(0.35, 0.78, 1.0, 0.75)))
+	panel.name = "PanelPrincipalMultijugador"
+	var alto_disponible := maxf(300.0, get_viewport_rect().size.y - 40.0)
+	panel.custom_minimum_size = Vector2(
+		minf(1120.0, maxf(340.0, get_viewport_rect().size.x - 32.0)),
+		minf(680.0, alto_disponible)
+	)
 	centro.add_child(panel)
 	
 	var margen = MarginContainer.new()
-	margen.add_theme_constant_override("margin_left", 26)
-	margen.add_theme_constant_override("margin_right", 26)
-	margen.add_theme_constant_override("margin_top", 22)
-	margen.add_theme_constant_override("margin_bottom", 22)
+	margen.add_theme_constant_override("margin_left", 22)
+	margen.add_theme_constant_override("margin_right", 22)
+	margen.add_theme_constant_override("margin_top", 18)
+	margen.add_theme_constant_override("margin_bottom", 18)
 	panel.add_child(margen)
 	
+	var columnas := BoxContainer.new()
+	columnas.vertical = get_viewport_rect().size.x < 980.0
+	columnas.add_theme_constant_override("separation", 14)
+	margen.add_child(columnas)
+
 	var contenido = ScrollContainer.new()
-	contenido.custom_minimum_size = Vector2(0, minf(560.0, maxf(240.0, get_viewport_rect().size.y - 90.0)))
+	contenido.name = "ContenidoSalaMJ"
+	contenido.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	contenido.custom_minimum_size.x = 0.0 if columnas.vertical else 560.0
+	contenido.custom_minimum_size = Vector2(
+		0.0 if columnas.vertical else 560.0,
+		maxf(240.0, alto_disponible - 76.0)
+	)
 	contenido.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	margen.add_child(contenido)
+	_habilitar_desplazamiento_tactil(contenido)
+	columnas.add_child(contenido)
 
 	var vbox = VBoxContainer.new()
 	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -4359,21 +4980,35 @@ func construir_panel_multijugador():
 	contenido.add_child(vbox)
 	
 	var titulo = Label.new()
-	titulo.text = "Multijugador"
-	titulo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	titulo.add_theme_font_size_override("font_size", 24)
-	titulo.modulate = Color(0.45, 0.88, 1.0)
+	titulo.name = "TituloMultijugador"
+	titulo.text = "SALA MULTIJUGADOR"
+	titulo.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	titulo.add_theme_font_size_override("font_size", 27)
+	titulo.modulate = color_texto_activo_selector
 	vbox.add_child(titulo)
+
+	var subtitulo = Label.new()
+	subtitulo.name = "SubtituloMultijugador"
+	subtitulo.text = "Juega con amigos por LAN o por Internet"
+	subtitulo.add_theme_font_size_override("font_size", 13)
+	subtitulo.modulate = color_texto_inactivo_selector
+	vbox.add_child(subtitulo)
 	
 	# --- Perfil ---
 	var lbl_perfil = Label.new()
-	lbl_perfil.text = "Tu perfil"
-	lbl_perfil.modulate = Color(0.45, 0.88, 1.0)
+	lbl_perfil.name = "EtiquetaMJPerfil"
+	lbl_perfil.text = "PERFIL ACTIVO"
+	lbl_perfil.add_theme_font_size_override("font_size", 11)
+	lbl_perfil.modulate = color_acento_selector.lightened(0.18)
 	vbox.add_child(lbl_perfil)
+
+	var tarjeta_perfil = PanelContainer.new()
+	tarjeta_perfil.name = "TarjetaPerfilMJ"
+	vbox.add_child(tarjeta_perfil)
 	
 	var fila_perfil = HBoxContainer.new()
 	fila_perfil.add_theme_constant_override("separation", 10)
-	vbox.add_child(fila_perfil)
+	tarjeta_perfil.add_child(fila_perfil)
 	
 	var avatar_mj = TextureRect.new()
 	avatar_mj.custom_minimum_size = Vector2(48, 48)
@@ -4383,14 +5018,16 @@ func construir_panel_multijugador():
 	fila_perfil.add_child(avatar_mj)
 	
 	lbl_mj_perfil = Label.new()
+	lbl_mj_perfil.name = "NombrePerfilMJ"
 	lbl_mj_perfil.text = perfil_manager.nombre_activo()
 	lbl_mj_perfil.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl_mj_perfil.add_theme_font_size_override("font_size", 16)
 	fila_perfil.add_child(lbl_mj_perfil)
 	
 	var btn_perfil_mj = Button.new()
+	btn_perfil_mj.name = "BtnCambiarPerfilMJ"
 	btn_perfil_mj.text = "Cambiar perfil"
-	btn_perfil_mj.custom_minimum_size = Vector2(150, 40)
+	btn_perfil_mj.custom_minimum_size = Vector2(128, 40)
 	btn_perfil_mj.pressed.connect(func():
 		_perfiles_desde_multijugador = true
 		panel_multijugador.visible = false
@@ -4400,75 +5037,153 @@ func construir_panel_multijugador():
 	
 	vbox.add_child(HSeparator.new())
 	
-	# --- LAN ---
+	# --- Mapa de la sala ---
 	var lbl_lan = Label.new()
-	lbl_lan.text = "Multijugador (LAN o túnel TCP)"
-	lbl_lan.modulate = Color(0.45, 0.88, 1.0)
+	lbl_lan.name = "EtiquetaMJMapa"
+	lbl_lan.text = "MAPA DE LA SALA"
+	lbl_lan.add_theme_font_size_override("font_size", 11)
+	lbl_lan.modulate = color_acento_selector.lightened(0.18)
 	vbox.add_child(lbl_lan)
+
+	var tarjeta_mapa = PanelContainer.new()
+	tarjeta_mapa.name = "TarjetaMapaMJ"
+	vbox.add_child(tarjeta_mapa)
 
 	var fila_mapa = HBoxContainer.new()
 	fila_mapa.add_theme_constant_override("separation", 10)
-	vbox.add_child(fila_mapa)
+	tarjeta_mapa.add_child(fila_mapa)
 
 	lbl_mj_mapa = Label.new()
-	lbl_mj_mapa.text = "Mapa: ninguno seleccionado"
+	lbl_mj_mapa.name = "MapaSeleccionadoMJ"
+	lbl_mj_mapa.text = "Ningún mapa seleccionado. Elige uno para iniciar."
 	lbl_mj_mapa.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl_mj_mapa.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	fila_mapa.add_child(lbl_mj_mapa)
 
 	var btn_mj_elegir_mapa = Button.new()
+	btn_mj_elegir_mapa.name = "BtnElegirMapaMJ"
 	btn_mj_elegir_mapa.text = "Elegir mapa"
-	btn_mj_elegir_mapa.custom_minimum_size = Vector2(120, 40)
+	btn_mj_elegir_mapa.custom_minimum_size = Vector2(128, 40)
 	btn_mj_elegir_mapa.pressed.connect(_abrir_selector_mapa_mj)
 	fila_mapa.add_child(btn_mj_elegir_mapa)
 	
-	lbl_mj_ip = Label.new()
-	lbl_mj_ip.text = "Host local: %s" % NetMgr.ip_local()
-	lbl_mj_ip.add_theme_font_size_override("font_size", 14)
-	lbl_mj_ip.modulate = Color(0.75, 0.85, 1.0)
-	vbox.add_child(lbl_mj_ip)
+	var lbl_conexion = Label.new()
+	lbl_conexion.name = "EtiquetaMJConexion"
+	lbl_conexion.text = "CONEXIÓN"
+	lbl_conexion.add_theme_font_size_override("font_size", 11)
+	lbl_conexion.modulate = color_acento_selector.lightened(0.18)
+	vbox.add_child(lbl_conexion)
+
+	var tarjeta_conexion = PanelContainer.new()
+	tarjeta_conexion.name = "TarjetaConexionMJ"
+	vbox.add_child(tarjeta_conexion)
+
+	var contenido_conexion = VBoxContainer.new()
+	contenido_conexion.add_theme_constant_override("separation", 9)
+	tarjeta_conexion.add_child(contenido_conexion)
+
+	var fila_direccion = HBoxContainer.new()
+	fila_direccion.add_theme_constant_override("separation", 10)
+	contenido_conexion.add_child(fila_direccion)
+
+	var insignia_wss = Label.new()
+	insignia_wss.text = "WSS"
+	insignia_wss.custom_minimum_size = Vector2(48, 36)
+	insignia_wss.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	insignia_wss.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	insignia_wss.add_theme_font_size_override("font_size", 12)
+	fila_direccion.add_child(insignia_wss)
+
+	var detalle_direccion = VBoxContainer.new()
+	detalle_direccion.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	detalle_direccion.alignment = BoxContainer.ALIGNMENT_CENTER
+	fila_direccion.add_child(detalle_direccion)
+
+	var ayuda_direccion = Label.new()
+	ayuda_direccion.text = "Dirección del relay público"
+	ayuda_direccion.add_theme_font_size_override("font_size", 11)
+	ayuda_direccion.modulate = color_texto_inactivo_selector
+	detalle_direccion.add_child(ayuda_direccion)
+
+	lbl_mj_direccion = Label.new()
+	lbl_mj_direccion.name = "DireccionPublicaMJ"
+	lbl_mj_direccion.text = "El navegador de salas conecta a todos automáticamente."
+	lbl_mj_direccion.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl_mj_direccion.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_mj_direccion.add_theme_font_size_override("font_size", 15)
+	detalle_direccion.add_child(lbl_mj_direccion)
+
+	var btn_copiar_direccion = Button.new()
+	btn_copiar_direccion.name = "BtnCopiarDireccionMJ"
+	btn_copiar_direccion.text = "Copiar"
+	btn_copiar_direccion.custom_minimum_size = Vector2(86, 38)
+	btn_copiar_direccion.visible = false
+	fila_direccion.add_child(btn_copiar_direccion)
 
 	var lbl_mj_ayuda = Label.new()
-	lbl_mj_ayuda.text = "LAN: conecta con la IP del anfitrión. Por Internet: usa wss://juego.lecthorium.com; los invitados no necesitan instalar cloudflared."
+	lbl_mj_ayuda.name = "AyudaConexionMJ"
+	lbl_mj_ayuda.text = "En LAN, usa la dirección que comparta el anfitrión. La IP privada del equipo no se muestra en este menú."
 	lbl_mj_ayuda.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lbl_mj_ayuda.add_theme_font_size_override("font_size", 13)
-	lbl_mj_ayuda.modulate = Color(0.72, 0.78, 0.88)
-	vbox.add_child(lbl_mj_ayuda)
+	lbl_mj_ayuda.add_theme_font_size_override("font_size", 12)
+	lbl_mj_ayuda.modulate = color_texto_inactivo_selector
+	contenido_conexion.add_child(lbl_mj_ayuda)
 	
 	var fila_lan = HBoxContainer.new()
 	fila_lan.add_theme_constant_override("separation", 10)
-	vbox.add_child(fila_lan)
 	
 	btn_mj_host = Button.new()
-	btn_mj_host.text = "Crear sala"
+	btn_mj_host.name = "BtnCrearSalaMJ"
+	btn_mj_host.text = "Crear sala LAN"
 	btn_mj_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn_mj_host.custom_minimum_size = Vector2(0, 42)
-	btn_mj_host.pressed.connect(_on_mj_host)
-	fila_lan.add_child(btn_mj_host)
+	btn_mj_host.custom_minimum_size = Vector2(0, 44)
+	btn_mj_host.pressed.connect(_on_mj_host_lan)
+	contenido_conexion.add_child(btn_mj_host)
+
+	contenido_conexion.add_child(fila_lan)
 	
 	campo_mj_ip = LineEdit.new()
-	campo_mj_ip.placeholder_text = "IP local o wss://juego.lecthorium.com"
+	campo_mj_ip.name = "DireccionServidorMJ"
+	campo_mj_ip.placeholder_text = "Host:puerto o wss://..."
 	campo_mj_ip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	campo_mj_ip.custom_minimum_size = Vector2(0, 42)
 	fila_lan.add_child(campo_mj_ip)
 	
 	btn_mj_unir = Button.new()
+	btn_mj_unir.name = "BtnUnirseSalaMJ"
 	btn_mj_unir.text = "Unirse"
-	btn_mj_unir.custom_minimum_size = Vector2(110, 42)
+	btn_mj_unir.custom_minimum_size = Vector2(112, 42)
 	btn_mj_unir.pressed.connect(_on_mj_unir)
 	fila_lan.add_child(btn_mj_unir)
 	
 	lbl_mj_estado = Label.new()
+	lbl_mj_estado.name = "EstadoMultijugador"
 	lbl_mj_estado.text = "Sin conexión"
-	lbl_mj_estado.add_theme_font_size_override("font_size", 14)
+	lbl_mj_estado.add_theme_font_size_override("font_size", 13)
 	lbl_mj_estado.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	vbox.add_child(lbl_mj_estado)
+	contenido_conexion.add_child(lbl_mj_estado)
+
+	var lbl_titulo_jugadores = Label.new()
+	lbl_titulo_jugadores.name = "EtiquetaMJJugadores"
+	lbl_titulo_jugadores.text = "JUGADORES EN LA SALA"
+	lbl_titulo_jugadores.add_theme_font_size_override("font_size", 11)
+	lbl_titulo_jugadores.modulate = color_acento_selector.lightened(0.18)
+	vbox.add_child(lbl_titulo_jugadores)
+
+	var tarjeta_jugadores = PanelContainer.new()
+	tarjeta_jugadores.name = "TarjetaJugadoresMJ"
+	vbox.add_child(tarjeta_jugadores)
+
+	var contenido_jugadores = VBoxContainer.new()
+	tarjeta_jugadores.add_child(contenido_jugadores)
 	
 	var scroll = ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(0, 130)
-	vbox.add_child(scroll)
+	scroll.name = "ListaJugadoresScrollMJ"
+	scroll.custom_minimum_size = Vector2(0, 112)
+	_habilitar_desplazamiento_tactil(scroll)
+	contenido_jugadores.add_child(scroll)
 	
 	lista_mj_jugadores = VBoxContainer.new()
+	lista_mj_jugadores.name = "ListaJugadoresMJ"
 	lista_mj_jugadores.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lista_mj_jugadores.add_theme_constant_override("separation", 4)
 	scroll.add_child(lista_mj_jugadores)
@@ -4478,28 +5193,177 @@ func construir_panel_multijugador():
 	vbox.add_child(hbox_btn)
 	
 	btn_mj_iniciar = Button.new()
+	btn_mj_iniciar.name = "BtnIniciarPartidaMJ"
 	btn_mj_iniciar.text = "▶  Iniciar partida"
 	btn_mj_iniciar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn_mj_iniciar.custom_minimum_size = Vector2(0, 42)
+	btn_mj_iniciar.custom_minimum_size = Vector2(0, 44)
 	btn_mj_iniciar.pressed.connect(_on_mj_iniciar)
 	hbox_btn.add_child(btn_mj_iniciar)
 	
 	btn_mj_salir = Button.new()
+	btn_mj_salir.name = "BtnSalirSalaMJ"
 	btn_mj_salir.text = "Salir de la sala"
 	btn_mj_salir.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	btn_mj_salir.custom_minimum_size = Vector2(0, 42)
+	btn_mj_salir.custom_minimum_size = Vector2(0, 44)
 	btn_mj_salir.pressed.connect(func():
 		if red != null:
 			red.desconectar()
 		_refrescar_panel_multijugador()
 	)
 	hbox_btn.add_child(btn_mj_salir)
+
+	var panel_publicas := PanelContainer.new()
+	panel_publicas.name = "PanelSalasPublicasMJ"
+	panel_publicas.custom_minimum_size.x = 0.0 if columnas.vertical else 340.0
+	panel_publicas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	columnas.add_child(panel_publicas)
+
+	var contenido_publicas := VBoxContainer.new()
+	contenido_publicas.add_theme_constant_override("separation", 10)
+	panel_publicas.add_child(contenido_publicas)
+
+	var titulo_publicas := Label.new()
+	titulo_publicas.text = "SALAS PÚBLICAS"
+	titulo_publicas.add_theme_font_size_override("font_size", 21)
+	titulo_publicas.modulate = color_texto_activo_selector
+	contenido_publicas.add_child(titulo_publicas)
+
+	var ayuda_publicas := Label.new()
+	ayuda_publicas.text = "Únete a una partida abierta o crea tu propia sala pública."
+	ayuda_publicas.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ayuda_publicas.add_theme_font_size_override("font_size", 12)
+	ayuda_publicas.modulate = color_texto_inactivo_selector
+	contenido_publicas.add_child(ayuda_publicas)
+
+	campo_mj_nombre_sala = LineEdit.new()
+	campo_mj_nombre_sala.name = "NombreSalaPublicaMJ"
+	campo_mj_nombre_sala.placeholder_text = "Nombre de la sala"
+	campo_mj_nombre_sala.max_length = 48
+	campo_mj_nombre_sala.custom_minimum_size.y = 42
+	campo_mj_nombre_sala.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	contenido_publicas.add_child(campo_mj_nombre_sala)
+
+	var fila_publicas := HBoxContainer.new()
+	fila_publicas.add_theme_constant_override("separation", 8)
+	contenido_publicas.add_child(fila_publicas)
+
+	var btn_crear_publica := Button.new()
+	btn_crear_publica.name = "BtnCrearSalaPublicaMJ"
+	btn_crear_publica.text = "＋  Crear sala pública"
+	btn_crear_publica.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_crear_publica.custom_minimum_size.y = 42
+	btn_crear_publica.pressed.connect(_on_mj_host)
+	fila_publicas.add_child(btn_crear_publica)
+
+	var btn_actualizar_publicas := Button.new()
+	btn_actualizar_publicas.name = "BtnActualizarSalasPublicasMJ"
+	btn_actualizar_publicas.text = "↻"
+	btn_actualizar_publicas.tooltip_text = "Actualizar salas"
+	btn_actualizar_publicas.custom_minimum_size = Vector2(42, 42)
+	btn_actualizar_publicas.pressed.connect(func():
+		red.solicitar_salones_publicos()
+		_actualizar_lista_salones_publicas(red.salas_publicas)
+	)
+	fila_publicas.add_child(btn_actualizar_publicas)
+
+	lbl_mj_salones_estado = Label.new()
+	lbl_mj_salones_estado.name = "EstadoSalasPublicasMJ"
+	lbl_mj_salones_estado.add_theme_font_size_override("font_size", 12)
+	lbl_mj_salones_estado.modulate = color_texto_inactivo_selector
+	contenido_publicas.add_child(lbl_mj_salones_estado)
+
+	var scroll_publicas := ScrollContainer.new()
+	scroll_publicas.name = "SalasPublicasScrollMJ"
+	scroll_publicas.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll_publicas.custom_minimum_size.y = 260
+	scroll_publicas.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_habilitar_desplazamiento_tactil(scroll_publicas)
+	contenido_publicas.add_child(scroll_publicas)
+
+	lista_mj_salones_publicas = VBoxContainer.new()
+	lista_mj_salones_publicas.name = "ListaSalasPublicasMJ"
+	lista_mj_salones_publicas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lista_mj_salones_publicas.add_theme_constant_override("separation", 8)
+	scroll_publicas.add_child(lista_mj_salones_publicas)
 	
 	var btn_cerrar_mj = Button.new()
-	btn_cerrar_mj.text = "←  Cerrar"
+	btn_cerrar_mj.name = "BtnVolverMenuMJ"
+	btn_cerrar_mj.text = "Volver al menú principal"
 	btn_cerrar_mj.custom_minimum_size = Vector2(0, 40)
 	btn_cerrar_mj.pressed.connect(mostrar_menu_principal)
 	vbox.add_child(btn_cerrar_mj)
+
+	_aplicar_skin_multijugador()
+
+func _aplicar_skin_multijugador():
+	if panel_multijugador == null:
+		return
+
+	var color_borde := Color(
+		color_acento_selector.r,
+		color_acento_selector.g,
+		color_acento_selector.b,
+		0.72
+	)
+	var panel_principal := panel_multijugador.find_child(
+		"PanelPrincipalMultijugador",
+		true,
+		false
+	) as PanelContainer
+	if panel_principal != null:
+		var estilo_principal := crear_estilo_tarjeta(Color(0.018, 0.03, 0.052, 0.98), color_borde)
+		estilo_principal.set_border_width_all(1)
+		estilo_principal.set_corner_radius_all(16)
+		estilo_principal.set_content_margin_all(0)
+		estilo_principal.shadow_color = Color(0.0, 0.0, 0.0, 0.48)
+		estilo_principal.shadow_size = 18
+		panel_principal.add_theme_stylebox_override("panel", estilo_principal)
+
+	for nombre in ["TarjetaPerfilMJ", "TarjetaMapaMJ", "TarjetaConexionMJ", "TarjetaJugadoresMJ"]:
+		var tarjeta := panel_multijugador.find_child(nombre, true, false) as PanelContainer
+		if tarjeta == null:
+			continue
+		var estilo := crear_estilo_tarjeta(Color(0.032, 0.048, 0.072, 0.94), color_borde)
+		estilo.set_border_width_all(1)
+		estilo.set_corner_radius_all(11)
+		estilo.set_content_margin_all(12)
+		estilo.border_color.a = 0.46
+		tarjeta.add_theme_stylebox_override("panel", estilo)
+
+	for nodo in panel_multijugador.find_children("*", "Label", true, false):
+		var etiqueta := nodo as Label
+		if etiqueta.name.begins_with("EtiquetaMJ"):
+			etiqueta.modulate = color_acento_selector.lightened(0.18)
+	if lbl_mj_direccion != null:
+		lbl_mj_direccion.modulate = color_texto_activo_selector
+
+	_aplicar_estilo_botones_skin(panel_multijugador)
+	var color_primario := color_acento_selector
+	if color_primario.get_luminance() > 0.5:
+		color_primario = color_primario.darkened(0.55)
+	for boton in [btn_mj_host, btn_mj_iniciar]:
+		if boton != null:
+			_estilizar_boton_menu(boton, color_primario, 15)
+			boton.alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+	var estilo_campo := StyleBoxFlat.new()
+	estilo_campo.bg_color = Color(0.018, 0.03, 0.05, 0.96)
+	estilo_campo.border_color = color_borde
+	estilo_campo.set_border_width_all(1)
+	estilo_campo.set_corner_radius_all(9)
+	estilo_campo.set_content_margin_all(10)
+	var estilo_campo_foco: StyleBoxFlat = estilo_campo.duplicate()
+	estilo_campo_foco.set_border_width_all(2)
+	if campo_mj_ip != null:
+		campo_mj_ip.add_theme_stylebox_override("normal", estilo_campo)
+		campo_mj_ip.add_theme_stylebox_override("focus", estilo_campo_foco)
+		campo_mj_ip.add_theme_color_override("font_color", color_texto_activo_selector)
+		campo_mj_ip.add_theme_color_override("font_placeholder_color", color_texto_inactivo_selector)
+	if campo_mj_nombre_sala != null:
+		campo_mj_nombre_sala.add_theme_stylebox_override("normal", estilo_campo)
+		campo_mj_nombre_sala.add_theme_stylebox_override("focus", estilo_campo_foco)
+		campo_mj_nombre_sala.add_theme_color_override("font_color", color_texto_activo_selector)
+		campo_mj_nombre_sala.add_theme_color_override("font_placeholder_color", color_texto_inactivo_selector)
 
 func mostrar_multijugador():
 	if panel_multijugador == null:
@@ -4513,24 +5377,48 @@ func mostrar_multijugador():
 	if btn_mj_volver_selector != null:
 		btn_mj_volver_selector.visible = false
 	panel_multijugador.visible = true
+	red.solicitar_salones_publicos()
+	_actualizar_lista_salones_publicas(red.salas_publicas)
 	_refrescar_panel_multijugador()
+
+
+func _habilitar_desplazamiento_tactil(scroll: ScrollContainer) -> void:
+	scroll.gui_input.connect(_procesar_desplazamiento_tactil.bind(scroll))
+
+
+func _procesar_desplazamiento_tactil(event: InputEvent, scroll: ScrollContainer) -> void:
+	var dedo_activo := int(scroll.get_meta("dedo_desplazamiento", -1))
+	if event is InputEventScreenTouch:
+		if event.pressed and dedo_activo == -1:
+			scroll.set_meta("dedo_desplazamiento", event.index)
+		elif not event.pressed and event.index == dedo_activo:
+			scroll.set_meta("dedo_desplazamiento", -1)
+	elif event is InputEventScreenDrag and event.index == dedo_activo:
+		scroll.scroll_vertical = maxi(
+			0,
+			scroll.scroll_vertical - roundi(event.relative.y)
+		)
+		scroll.accept_event()
+
 
 func _refrescar_panel_multijugador():
 	if lbl_mj_estado == null:
 		return
 	if red == null:
 		return
-	if lbl_mj_ip != null:
-		lbl_mj_ip.text = "LAN: %s:%d   ·   Internet: wss://juego.lecthorium.com" % [
-			NetMgr.ip_local(), NetMgr.PUERTO_DEFECTO
-		]
+	if lbl_mj_direccion != null:
+		lbl_mj_direccion.text = "Usa el navegador de salas para conectarte sin copiar direcciones."
 	
 	match red.estado:
 		NetMgr.Estado.DESCONECTADO:
 			lbl_mj_estado.text = "Sin conexión" + ("" if red.error_ultimo == "" else "  ·  " + red.error_ultimo)
 			lbl_mj_estado.modulate = Color(0.75, 0.8, 0.9)
 		NetMgr.Estado.HOSTEANDO:
-			lbl_mj_estado.text = "Sala creada. Comparte la dirección LAN o wss://juego.lecthorium.com."
+			lbl_mj_estado.text = (
+				"Sala pública lista en el navegador."
+				if red.get("_relay_host_mode")
+				else "Sala LAN creada. Comparte la dirección con tus amigos."
+			)
 			lbl_mj_estado.modulate = Color(0.4, 1.0, 0.6)
 		NetMgr.Estado.CONECTANDO:
 			lbl_mj_estado.text = "Conectando..."
@@ -4551,13 +5439,13 @@ func _refrescar_panel_multijugador():
 		if indice_mapa_sel >= 0 and indice_mapa_sel < biblioteca_mapas.size():
 			var mapa_seleccionado: Dictionary = biblioteca_mapas[indice_mapa_sel]
 			var dif_seleccionada: Dictionary = mapa_seleccionado["dificultades"][indice_dif_sel]
-			lbl_mj_mapa.text = "Mapa: %s - %s [%s]" % [
+			lbl_mj_mapa.text = "%s — %s [%s]" % [
 				str(mapa_seleccionado["artista"]),
 				str(mapa_seleccionado["titulo"]),
 				str(dif_seleccionada["version"])
 			]
 		else:
-			lbl_mj_mapa.text = "Mapa: ninguno seleccionado. Elige uno para iniciar."
+			lbl_mj_mapa.text = "Ningún mapa seleccionado. Elige uno para iniciar."
 	
 	if lista_mj_jugadores != null:
 		for hijo in lista_mj_jugadores.get_children():
@@ -4571,6 +5459,60 @@ func _refrescar_panel_multijugador():
 		else:
 			for j in red.lista_ordenada():
 				lista_mj_jugadores.add_child(_fila_jugador_red(j))
+	_actualizar_lista_salones_publicas(red.salas_publicas)
+
+
+func _actualizar_lista_salones_publicas(salas: Array) -> void:
+	if lista_mj_salones_publicas == null:
+		return
+	for hijo in lista_mj_salones_publicas.get_children():
+		hijo.queue_free()
+
+	if lbl_mj_salones_estado != null:
+		if red != null and not red.error_lobby.is_empty():
+			lbl_mj_salones_estado.text = red.error_lobby
+			lbl_mj_salones_estado.modulate = Color(1.0, 0.55, 0.4)
+		elif salas.is_empty():
+			lbl_mj_salones_estado.text = "No hay salas públicas abiertas. ¡Crea una!"
+			lbl_mj_salones_estado.modulate = color_texto_inactivo_selector
+		else:
+			lbl_mj_salones_estado.text = "%d sala(s) disponible(s)" % salas.size()
+			lbl_mj_salones_estado.modulate = Color(0.4, 1.0, 0.6)
+
+	for sala in salas:
+		if typeof(sala) != TYPE_DICTIONARY:
+			continue
+		var id_sala := str(sala.get("id", ""))
+		if id_sala.is_empty():
+			continue
+		var nombre := str(sala.get("name", "Sala pública"))
+		var anfitrion := str(sala.get("host", "Anfitrión"))
+		var mapa := str(sala.get("map", "Sin mapa seleccionado"))
+		var jugadores_sala := int(sala.get("players", 0))
+		var max_jugadores := int(sala.get("max_players", NetMgr.MAX_JUGADORES))
+		var boton := Button.new()
+		boton.name = "SalaPublica_%s" % id_sala
+		boton.text = "%s\n%s  ·  %d/%d jugadores" % [
+			nombre,
+			("%s  —  %s" % [anfitrion, mapa]) if mapa != "" else anfitrion,
+			jugadores_sala,
+			max_jugadores
+		]
+		boton.custom_minimum_size.y = 68
+		boton.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		boton.pressed.connect(_on_unirse_sala_publica.bind(id_sala))
+		lista_mj_salones_publicas.add_child(boton)
+
+
+func _on_unirse_sala_publica(room_id: String) -> void:
+	if red == null:
+		return
+	red.nombre_local = perfil_manager.nombre_activo()
+	red.foto_local = perfil_manager.foto_activa_base64()
+	if not red.unirse_sala_publica(room_id):
+		_refrescar_panel_multijugador()
+		return
+	_refrescar_panel_multijugador()
 
 func _fila_jugador_red(j: Dictionary) -> Control:
 	var fila = HBoxContainer.new()
@@ -4617,13 +5559,22 @@ func _textura_jugador_red(j: Dictionary) -> Texture2D:
 	return null
 
 
-func _on_mj_host():
+func _on_mj_host(direccion_relay: String = NetMgr.ENDPOINT_RELAY_PUBLICO):
 	if red == null:
 		return
 	red.nombre_local = perfil_manager.nombre_activo()
 	red.foto_local = perfil_manager.foto_activa_base64()
-	if not red.hostear():
-		pass
+	var nombre_sala := campo_mj_nombre_sala.text.strip_edges() if campo_mj_nombre_sala != null else ""
+	red.hostear_publico(nombre_sala, direccion_relay)
+	_refrescar_panel_multijugador()
+
+
+func _on_mj_host_lan():
+	if red == null:
+		return
+	red.nombre_local = perfil_manager.nombre_activo()
+	red.foto_local = perfil_manager.foto_activa_base64()
+	red.hostear()
 	_refrescar_panel_multijugador()
 
 func _on_mj_unir():
@@ -4881,6 +5832,7 @@ func _on_descarga_mapa_pendiente(exito: bool, _ruta: String, mensaje: String) ->
 
 func _on_red_partida_terminada():
 	_refrescar_hud_multijugador()
+	_actualizar_resultados_multijugador()
 
 func _refrescar_hud_multijugador():
 	if panel_hud_mj == null or lista_hud_mj == null:
@@ -5097,6 +6049,7 @@ func _on_jugar_presionado():
 	if red != null and red.partida_en_curso and not _mj_mapa_ya_cargado:
 		red.marcar_no_listo("El mapa no está preparado en este cliente.")
 		return
+	_reanimacion_online_usada = false
 	var mapa = biblioteca_mapas[indice_mapa_sel]
 	var dif = mapa["dificultades"][indice_dif_sel]
 	offset_mapa_actual_ms = skin_manager.obtener_offset_mapa(str(dif.get("offset_id", "")))
@@ -5145,11 +6098,20 @@ func _on_jugar_presionado():
 	lbl_preparate.modulate.a = 1.0
 	jugando = true
 	btn_saltar_intro.visible = _puede_saltar_intro()
-	if video_activo:
-		var vp_rep = _reproductor_video_actual()
-		if vp_rep != null and vp_rep.stream != null:
-			vp_rep.stop()
-			vp_rep.play()
+	_reiniciar_video_para_juego()
+
+func _reiniciar_video_para_juego() -> void:
+	if not video_activo:
+		return
+	var vp_rep = _reproductor_video_actual()
+	if vp_rep == null or vp_rep.stream == null:
+		return
+	if video_es_android:
+		vp_rep.stream_position = 0.0
+		vp_rep.play()
+		return
+	vp_rep.stop()
+	vp_rep.play()
 
 func volver_al_menu():
 	if pausa_activa:
@@ -5273,6 +6235,9 @@ func terminar_partida():
 	_enviar_puntaje_final(false)
 
 func _iniciar_derrota():
+	if vida_actual <= 0.0 and _intentar_reanimacion_online():
+		derrota_pendiente = false
+		return
 	derrota_pendiente = false
 	if vida_actual > 0.0 or not jugando or partida_terminada:
 		return
@@ -5438,12 +6403,68 @@ func _mostrar_resultados(es_derrota: bool):
 		panel_resultados.visible = true
 		var tween = create_tween()
 		tween.tween_property(panel_resultados, "modulate:a", 1.0, 0.3).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_actualizar_resultados_multijugador()
+
+
+func _actualizar_resultados_multijugador() -> void:
+	if seccion_resultados_online == null or lista_resultados_online == null:
+		return
+	var online: bool = red != null and red.activo() and red.jugadores.size() > 1
+	seccion_resultados_online.visible = online
+	if not online:
+		return
+	for hijo in lista_resultados_online.get_children():
+		hijo.queue_free()
+	var finalizada: bool = not red.partida_en_curso
+	lbl_resultados_online_estado.text = (
+		"Comparación final de puntajes"
+		if finalizada
+		else "Esperando a que los demás terminen..."
+	)
+	lbl_resultados_online_estado.modulate = (
+		Color(0.4, 1.0, 0.6)
+		if finalizada
+		else Color(1.0, 0.82, 0.35)
+	)
+	var ordenados: Array = red.lista_ordenada()
+	for indice in range(ordenados.size()):
+		var jugador: Dictionary = ordenados[indice]
+		var es_ganador: bool = finalizada and indice == 0
+		var nombre := str(jugador.get("nombre", "Jugador"))
+		if int(jugador.get("id", -1)) == int(red._mi_id):
+			nombre += " (tú)"
+		var fila := Label.new()
+		fila.text = "%s  %s  %s" % [
+			"🏆" if es_ganador else "%d." % (indice + 1),
+			nombre,
+			RankingMgr.formatear_score(int(jugador.get("score", 0)))
+		]
+		fila.add_theme_font_size_override("font_size", 13)
+		fila.modulate = Color(1.0, 0.82, 0.3) if es_ganador else Color(0.85, 0.9, 1.0)
+		lista_resultados_online.add_child(fila)
 
 func _enviar_puntaje_final(es_derrota: bool):
 	if red != null and red.activo():
 		red.enviar_puntaje(puntuacion, max_combo, calcular_accuracy())
-		if red.es_host and not es_derrota:
-			red.finalizar_partida()
+		red.reportar_final_jugador()
+	if es_derrota or perfil_manager == null or red == null:
+		return
+	if indice_mapa_sel < 0 or indice_mapa_sel >= biblioteca_mapas.size():
+		return
+	var mapa: Dictionary = biblioteca_mapas[indice_mapa_sel]
+	var dificultades: Array = mapa.get("dificultades", [])
+	if indice_dif_sel < 0 or indice_dif_sel >= dificultades.size():
+		return
+	var clave := _clave_global_dificultad(mapa, dificultades[indice_dif_sel])
+	if clave.length() == 64:
+		red.enviar_puntaje_global(
+			clave,
+			perfil_manager.id_activo,
+			perfil_manager.nombre_activo(),
+			puntuacion,
+			calcular_accuracy(),
+			max_combo
+		)
 
 func _input(event):
 	if entrada != null:
@@ -5490,6 +6511,7 @@ func _notification(que: int):
 			_pausar_juego(true)
 	elif que == NOTIFICATION_APPLICATION_FOCUS_IN or que == NOTIFICATION_APPLICATION_RESUMED:
 		forzar_horizontal()
+		call_deferred("_actualizar_estado_almacenamiento")
 		if pausa_activa and pausa_por_foco:
 			reanudar_juego()
 		elif cursor_osu != null and not pausa_activa:
@@ -5501,7 +6523,7 @@ func _manejar_atras():
 	elif panel_opciones != null and panel_opciones.visible:
 		panel_opciones.visible = false
 	elif panel_multijugador != null and panel_multijugador.visible:
-		panel_multijugador.visible = false
+		mostrar_menu_principal()
 	elif panel_perfiles != null and panel_perfiles.visible:
 		panel_perfiles.visible = false
 	elif ventana_osu != null and ventana_osu.visible:
@@ -6061,10 +7083,49 @@ func _on_spinner_limpiado():
 
 func _cambiar_vida(cambio: float):
 	vida_actual = clampf(vida_actual + cambio, 0.0, 100.0)
+	if vida_actual <= 0.0 and _intentar_reanimacion_online():
+		return
 	_actualizar_barra_vida()
 	if vida_actual <= 0.0 and jugando and not partida_terminada and not derrota_pendiente:
 		derrota_pendiente = true
 		call_deferred("_iniciar_derrota")
+
+
+func _intentar_reanimacion_online() -> bool:
+	if (
+		vida_actual > 0.0
+		or not jugando
+		or red == null
+		or not red.activo()
+		or _reanimacion_online_usada
+	):
+		return false
+	_reanimacion_online_usada = true
+	vida_actual = 100.0
+	_actualizar_barra_vida()
+	_mostrar_aviso_revivir()
+	return true
+
+
+func _mostrar_aviso_revivir() -> void:
+	var aviso := Label.new()
+	aviso.name = "AvisoRevivirOnline"
+	aviso.text = "¡REANIMADO!  ·  VIDA RESTAURADA"
+	aviso.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	aviso.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	aviso.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	aviso.offset_left = -260
+	aviso.offset_top = 72
+	aviso.offset_right = 260
+	aviso.offset_bottom = 116
+	aviso.add_theme_font_size_override("font_size", 22)
+	aviso.modulate = Color(0.45, 1.0, 0.72)
+	aviso.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	capa_ui.add_child(aviso)
+	var tween := create_tween().bind_node(aviso)
+	tween.tween_interval(1.0)
+	tween.tween_property(aviso, "modulate:a", 0.0, 0.5)
+	tween.tween_callback(aviso.queue_free)
 
 func _valor_segun_hp(hp_0: float, hp_5: float, hp_10: float) -> float:
 	var hp = clampf(hp_drain_rate, 0.0, 10.0)
@@ -6887,6 +7948,11 @@ var _hud_seg_prev: int = -1
 var _hud_combo_prev: int = -1
 
 func _process(delta):
+	if _aspecto_video_nativo_pendiente and video_activo:
+		_tiempo_reintento_aspecto_video += delta
+		if _tiempo_reintento_aspecto_video >= 0.1:
+			_tiempo_reintento_aspecto_video = 0.0
+			_aplicar_modo_aspecto_video()
 	if lbl_fps != null and lbl_fps.visible:
 		_tiempo_actualizacion_fps_ui += delta
 		if _tiempo_actualizacion_fps_ui >= INTERVALO_ACTUALIZACION_FPS_UI:

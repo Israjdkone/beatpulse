@@ -2,12 +2,15 @@ class_name SkinManager
 extends Node
 
 signal skin_cambiada
+signal skin_carga_finalizada(revision: int)
 signal config_cambiada
 
 static var instancia: SkinManager = null
 
 const RUTA_CONFIG = "user://config.cfg"
-const MODOS_FPS_VALIDOS = ["vsync", "unlimited", "30", "60", "90", "120", "144", "165", "240", "360"]
+const MODOS_FPS_VALIDOS = ["unlimited", "30", "60", "90", "120", "144", "165", "240", "360"]
+const MODOS_VSYNC_VALIDOS = ["enabled", "mailbox", "disabled"]
+const MODOS_ASPECTO_VIDEO_VALIDOS = ["original", "stretch"]
 const DIR_SKINS = "user://skins"
 const RESOLUCIONES_PREDEFINIDAS = [
 	Vector2i(800, 600),
@@ -30,9 +33,11 @@ var estela_cursor: bool = true
 var rotar_cursor: bool = true
 var expandir_cursor: bool = true
 var mostrar_fps: bool = true
-var modo_fps: String = "vsync"
+var modo_fps: String = "unlimited"
+var modo_vsync: String = "enabled"
 var mostrar_borde_campo: bool = true
 var mostrar_videos: bool = true
+var modo_aspecto_video: String = "original"
 var permitir_skip_intro: bool = true
 var pantalla_completa: bool = false
 var resolucion_ventana: Vector2i = Vector2i(1280, 720)
@@ -69,14 +74,19 @@ var texturas: Dictionary = {}
 var digitos_combo: Array = [] # Array de 10 entradas {"tex": ImageTexture, "hd": bool} o null
 var hitsound_normal: AudioStream = null
 var failsound: AudioStream = null
+var _revision_carga_skin: int = 0
 
 func _enter_tree():
 	instancia = self
 
 func _ready():
-	DirAccess.make_dir_recursive_absolute(DIR_SKINS)
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(DIR_SKINS))
 	cargar_config()
-	cargar_skin(skin_activa)
+	cargar_skin(skin_activa, OS.has_feature("android"))
+
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_WM_SIZE_CHANGED, NOTIFICATION_APPLICATION_FOCUS_IN]:
+		call_deferred("aplicar_modo_fps")
 
 func cargar_config():
 	var cfg = ConfigFile.new()
@@ -89,13 +99,33 @@ func cargar_config():
 		expandir_cursor = bool(cfg.get_value("graficos", "expandir_cursor", true))
 		mostrar_fps = bool(cfg.get_value("graficos", "mostrar_fps", true))
 		var modo_fps_guardado = str(cfg.get_value("graficos", "modo_fps", "vsync"))
-		if MODOS_FPS_VALIDOS.has(modo_fps_guardado):
+		if modo_fps_guardado == "vsync":
+			modo_fps = "unlimited"
+		elif MODOS_FPS_VALIDOS.has(modo_fps_guardado):
 			modo_fps = modo_fps_guardado
 		else:
-			push_warning("Modo de FPS guardado no válido (%s); se usará VSync." % modo_fps_guardado)
-			modo_fps = "vsync"
+			push_warning("Modo de FPS guardado no válido (%s); se usará Ilimitados." % modo_fps_guardado)
+			modo_fps = "unlimited"
+		var modo_vsync_guardado := str(cfg.get_value("graficos", "modo_vsync", ""))
+		if MODOS_VSYNC_VALIDOS.has(modo_vsync_guardado):
+			modo_vsync = modo_vsync_guardado
+		else:
+			if not modo_vsync_guardado.is_empty():
+				push_warning("Modo de VSync guardado no válido (%s); se migrará la opción anterior." % modo_vsync_guardado)
+			var vsync_legacy_habilitado := bool(cfg.get_value(
+				"graficos",
+				"vsync_habilitado",
+				modo_fps_guardado == "vsync"
+			))
+			modo_vsync = "enabled" if vsync_legacy_habilitado else "mailbox"
 		mostrar_borde_campo = bool(cfg.get_value("graficos", "mostrar_borde_campo", true))
 		mostrar_videos = bool(cfg.get_value("graficos", "mostrar_videos", true))
+		var modo_aspecto_guardado := str(cfg.get_value("graficos", "modo_aspecto_video", "original"))
+		if MODOS_ASPECTO_VIDEO_VALIDOS.has(modo_aspecto_guardado):
+			modo_aspecto_video = modo_aspecto_guardado
+		else:
+			push_warning("Modo de aspecto de video guardado no válido (%s); se usará Proporción original." % modo_aspecto_guardado)
+			modo_aspecto_video = "original"
 		permitir_skip_intro = bool(cfg.get_value("general", "permitir_skip_intro", true))
 		pantalla_completa = bool(cfg.get_value("graficos", "pantalla_completa", false))
 		var resolucion_guardada: Variant = cfg.get_value(
@@ -134,8 +164,11 @@ func guardar_config():
 	cfg.set_value("graficos", "expandir_cursor", expandir_cursor)
 	cfg.set_value("graficos", "mostrar_fps", mostrar_fps)
 	cfg.set_value("graficos", "modo_fps", modo_fps)
+	cfg.set_value("graficos", "modo_vsync", modo_vsync)
+	cfg.set_value("graficos", "vsync_habilitado", modo_vsync == "enabled")
 	cfg.set_value("graficos", "mostrar_borde_campo", mostrar_borde_campo)
 	cfg.set_value("graficos", "mostrar_videos", mostrar_videos)
+	cfg.set_value("graficos", "modo_aspecto_video", modo_aspecto_video)
 	cfg.set_value("graficos", "pantalla_completa", pantalla_completa)
 	cfg.set_value("graficos", "resolucion_ventana", resolucion_ventana)
 	cfg.set_value("general", "permitir_skip_intro", permitir_skip_intro)
@@ -155,20 +188,55 @@ func aplicar_modo_fps():
 		push_error("Modo de FPS no válido: %s" % modo_fps)
 		return
 
-	var modo_vsync = DisplayServer.VSYNC_ENABLED
-	if modo_fps == "unlimited" or not ["vsync", "unlimited"].has(modo_fps):
-		modo_vsync = DisplayServer.VSYNC_DISABLED
+	if not MODOS_VSYNC_VALIDOS.has(modo_vsync):
+		push_error("Modo de presentación no válido: %s" % modo_vsync)
+	else:
+		var modo_vsync_display := DisplayServer.VSYNC_ENABLED
+		match modo_vsync:
+			"mailbox":
+				modo_vsync_display = DisplayServer.VSYNC_MAILBOX
+			"disabled":
+				modo_vsync_display = DisplayServer.VSYNC_DISABLED
+		if not OS.has_feature("web") and DisplayServer.get_name() != "headless":
+			DisplayServer.window_set_vsync_mode(modo_vsync_display)
+			var modo_aplicado := DisplayServer.window_get_vsync_mode()
+			if modo_aplicado != modo_vsync_display:
+				push_warning(
+					"El backend no admite el modo de presentación %s; aplicó el modo %d." %
+					[modo_vsync, modo_aplicado]
+				)
 
-	if not OS.has_feature("web") and DisplayServer.get_name() != "headless":
-		DisplayServer.window_set_vsync_mode(modo_vsync)
-
-	Engine.max_fps = 0 if modo_fps in ["vsync", "unlimited"] else int(modo_fps)
+	Engine.max_fps = 0 if modo_fps == "unlimited" else int(modo_fps)
+	if OS.has_feature("android") and Engine.has_singleton("BeatpulseVideo"):
+		var plugin: Variant = Engine.get_singleton("BeatpulseVideo")
+		if plugin.has_method("setHighRefreshRate"):
+			var solicitar_refresco_alto := modo_fps == "unlimited"
+			if not solicitar_refresco_alto:
+				solicitar_refresco_alto = int(modo_fps) > 60
+			if not bool(plugin.setHighRefreshRate(solicitar_refresco_alto)):
+				push_warning("Android no pudo actualizar la frecuencia de refresco preferida.")
 
 func establecer_modo_fps(nuevo_modo: String) -> bool:
 	if not MODOS_FPS_VALIDOS.has(nuevo_modo):
 		push_error("No se puede establecer un modo de FPS no válido: %s" % nuevo_modo)
 		return false
 	modo_fps = nuevo_modo
+	guardar_config()
+	return true
+
+func establecer_modo_vsync(nuevo_modo: String) -> bool:
+	if not MODOS_VSYNC_VALIDOS.has(nuevo_modo):
+		push_error("No se puede establecer un modo de presentación no válido: %s" % nuevo_modo)
+		return false
+	modo_vsync = nuevo_modo
+	guardar_config()
+	return true
+
+func establecer_modo_aspecto_video(nuevo_modo: String) -> bool:
+	if not MODOS_ASPECTO_VIDEO_VALIDOS.has(nuevo_modo):
+		push_error("No se puede establecer un modo de aspecto de video no válido: %s" % nuevo_modo)
+		return false
+	modo_aspecto_video = nuevo_modo
 	guardar_config()
 	return true
 
@@ -197,6 +265,7 @@ func aplicar_modo_pantalla():
 	if pantalla_completa:
 		if modo_actual != DisplayServer.WINDOW_MODE_FULLSCREEN:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+		call_deferred("aplicar_modo_fps")
 		return
 	var cambio_modo = modo_actual != DisplayServer.WINDOW_MODE_WINDOWED
 	if cambio_modo:
@@ -218,6 +287,7 @@ func aplicar_modo_pantalla():
 			(tamano_pantalla_actual.y - tamano_objetivo.y) / 2
 		)
 		DisplayServer.window_set_position(posicion)
+	call_deferred("aplicar_modo_fps")
 
 func obtener_resoluciones_ventana() -> Array[Vector2i]:
 	var resoluciones: Array[Vector2i] = []
@@ -248,17 +318,22 @@ func obtener_resoluciones_ventana() -> Array[Vector2i]:
 
 func escanear_skins() -> Array[String]:
 	var lista: Array[String] = ["Default"]
-	var dir = DirAccess.open(DIR_SKINS)
-	if dir != null:
-		var encontradas: Array[String] = []
+	var encontradas: Dictionary = {}
+	for ruta_directorio in BeatpulseStorage.directorios_skins():
+		var dir = DirAccess.open(ruta_directorio)
+		if dir == null:
+			continue
 		dir.list_dir_begin()
 		var nombre = dir.get_next()
 		while nombre != "":
 			if dir.current_is_dir() and not nombre.begins_with("."):
-				encontradas.append(nombre)
+				encontradas[nombre] = true
 			nombre = dir.get_next()
-		encontradas.sort_custom(func(a, b): return a.naturalnocasecmp_to(b) < 0)
-		lista.append_array(encontradas)
+		dir.list_dir_end()
+	var nombres: Array = encontradas.keys()
+	nombres.sort_custom(func(a, b): return str(a).naturalnocasecmp_to(str(b)) < 0)
+	for nombre in nombres:
+		lista.append(str(nombre))
 	return lista
 
 func importar_osk(ruta_osk: String) -> String:
@@ -300,8 +375,14 @@ func importar_osk(ruta_osk: String) -> String:
 		if todos_iguales:
 			prefijo_comun = candidato
 			
-	var dir_destino = "%s/%s" % [DIR_SKINS, nombre_base]
-	DirAccess.make_dir_recursive_absolute(dir_destino)
+	var dir_destino = "%s/%s" % [BeatpulseStorage.directorio_skins_importacion(), nombre_base]
+	var error_directorio := DirAccess.make_dir_recursive_absolute(
+		ProjectSettings.globalize_path(dir_destino)
+	)
+	if error_directorio != OK:
+		zip.close()
+		push_error("No se pudo crear la carpeta de la skin (error %d)." % error_directorio)
+		return ""
 	
 	for f in archivos:
 		var f_norm = f.replace("\\", "/")
@@ -346,21 +427,36 @@ func _reiniciar_valores_default():
 	hitsound_normal = null
 	failsound = null
 
-func cargar_skin(nombre_skin: String):
+func cargar_skin(nombre_skin: String, carga_progresiva: bool = false):
+	_revision_carga_skin += 1
+	var revision_carga := _revision_carga_skin
+	if carga_progresiva:
+		await get_tree().process_frame
+		if revision_carga != _revision_carga_skin:
+			skin_carga_finalizada.emit(revision_carga)
+			return
 	_reiniciar_valores_default()
 	skin_activa = nombre_skin
 	
 	if nombre_skin == "Default" or nombre_skin == "":
-		skin_cambiada.emit()
+		_finalizar_carga_skin(revision_carga)
 		return
 		
-	var dir_skin = "%s/%s" % [DIR_SKINS, nombre_skin]
-	if not DirAccess.dir_exists_absolute(dir_skin):
+	var dir_skin := ""
+	for ruta_directorio in BeatpulseStorage.directorios_skins():
+		var candidato := "%s/%s" % [ruta_directorio, nombre_skin]
+		if DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(candidato)):
+			dir_skin = candidato
+			break
+	if dir_skin.is_empty():
 		skin_activa = "Default"
-		skin_cambiada.emit()
+		_finalizar_carga_skin(revision_carga)
 		return
 		
 	var mapa_archivos = _indexar_archivos_skin(dir_skin)
+	if revision_carga != _revision_carga_skin:
+		skin_carga_finalizada.emit(revision_carga)
+		return
 	es_skin_personalizada = true
 	
 	if mapa_archivos.has("skin.ini"):
@@ -382,17 +478,32 @@ func cargar_skin(nombre_skin: String):
 		"hit300", "hit300g", "hit300k", "hit100", "hit100k", "hit50", "hit0"
 	]
 	for clave in claves_tex:
+		if carga_progresiva:
+			await get_tree().process_frame
+			if revision_carga != _revision_carga_skin:
+				skin_carga_finalizada.emit(revision_carga)
+				return
 		var datos_textura = _cargar_textura_skin(mapa_archivos, clave)
 		if clave in ["section-pass", "section-fail"] and datos_textura != null:
 			datos_textura["tex"] = _centrar_ilustracion_evento(datos_textura["tex"])
 		texturas[clave] = datos_textura
 		
+	if carga_progresiva:
+		await get_tree().process_frame
+		if revision_carga != _revision_carga_skin:
+			skin_carga_finalizada.emit(revision_carga)
+			return
 	var sliderb = _cargar_textura_skin(mapa_archivos, "sliderb0")
 	if sliderb == null:
 		sliderb = _cargar_textura_skin(mapa_archivos, "sliderb")
 	texturas["sliderb"] = sliderb
 	
 	for d in range(10):
+		if carga_progresiva:
+			await get_tree().process_frame
+			if revision_carga != _revision_carga_skin:
+				skin_carga_finalizada.emit(revision_carga)
+				return
 		var pref_norm = hitcircle_prefix.replace("\\", "/").to_lower()
 		var tex_d = _cargar_textura_skin(mapa_archivos, "%s-%d" % [pref_norm, d])
 		if tex_d == null and "/" in pref_norm:
@@ -405,7 +516,20 @@ func cargar_skin(nombre_skin: String):
 	failsound = _cargar_audio_skin(mapa_archivos, "failsound")
 	if failsound == null:
 		failsound = _cargar_audio_skin(mapa_archivos, "failsound-soft")
-	skin_cambiada.emit()
+	_finalizar_carga_skin(revision_carga)
+
+func cargar_skin_progresivamente(nombre_skin: String) -> void:
+	var revision_esperada := _revision_carga_skin + 1
+	cargar_skin(nombre_skin, true)
+	while true:
+		var revision_finalizada: int = await skin_carga_finalizada
+		if revision_finalizada == revision_esperada:
+			return
+
+func _finalizar_carga_skin(revision_carga: int) -> void:
+	if revision_carga == _revision_carga_skin:
+		skin_cambiada.emit()
+	skin_carga_finalizada.emit(revision_carga)
 
 func _indexar_archivos_skin(dir_skin: String) -> Dictionary:
 	var mapa: Dictionary = {}
@@ -431,6 +555,7 @@ func _escanear_dir_skin(dir_actual: String, rel_actual: String, mapa: Dictionary
 				if not mapa.has(clave_base):
 					mapa[clave_base] = ruta_completa
 		nombre = dir.get_next()
+	dir.list_dir_end()
 
 func _parsear_skin_ini(ruta_ini: String):
 	var texto = FileAccess.get_file_as_string(ruta_ini)
@@ -554,21 +679,15 @@ func _centrar_ilustracion_evento(textura: Texture2D) -> Texture2D:
 	):
 		return textura
 	var alto_region := mini(imagen.get_height(), int(float(imagen.get_height()) * 0.65))
-	var minimo_x := imagen.get_width()
-	var minimo_y := alto_region
-	var maximo_x := -1
-	var maximo_y := -1
-	for y in range(alto_region):
-		for x in range(imagen.get_width()):
-			if imagen.get_pixel(x, y).a < 0.1:
-				continue
-			minimo_x = mini(minimo_x, x)
-			minimo_y = mini(minimo_y, y)
-			maximo_x = maxi(maximo_x, x)
-			maximo_y = maxi(maximo_y, y)
-	if maximo_x < minimo_x:
+	var region_superior := imagen.get_region(Rect2i(0, 0, imagen.get_width(), alto_region))
+	var rect_usado := region_superior.get_used_rect()
+	if rect_usado.size == Vector2i.ZERO:
 		return textura
-	var ancho_region := maximo_x - minimo_x + 1
+	var minimo_x := rect_usado.position.x
+	var minimo_y := rect_usado.position.y
+	var maximo_x := rect_usado.end.x - 1
+	var maximo_y := rect_usado.end.y - 1
+	var ancho_region := rect_usado.size.x
 	var centro_region := (float(minimo_x) + float(maximo_x) + 1.0) * 0.5
 	if (
 		float(ancho_region) >= float(imagen.get_width()) * 0.6

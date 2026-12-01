@@ -13,6 +13,7 @@ signal spinner_limpiado
 
 const VELOCIDAD_MAX_SPINNER_RPM: float = 477.0
 const DURACION_FADE_HIDDEN: float = 0.4
+const META_EVENTO_GOLPE_CONSUMIDO: StringName = &"beatpulse_hit_input_consumed"
 
 static var tex_interior: ImageTexture
 static var tex_borde: ImageTexture
@@ -736,6 +737,8 @@ func _calcular_opacidad_hidden(tiempo: float) -> float:
 func _input(event):
 	if event is InputEventMouseMotion:
 		return
+	if event is InputEventMouseButton and event.device == InputEvent.DEVICE_ID_EMULATION:
+		return
 	if event is InputEventScreenDrag:
 		if event.index == dedo_activo:
 			pos_dedo = _posicion_evento_en_canvas(event.position)
@@ -743,13 +746,40 @@ func _input(event):
 	var e = EntradaMgr.instancia
 	if e == null:
 		return
+	if event.has_meta(META_EVENTO_GOLPE_CONSUMIDO):
+		return
 	e.registrar_evento_visual(event)
 	if e.bloqueada:
 		return
+
+	var posicion_pantalla_toque := Vector2.ZERO
+	var indice_dedo_toque := -1
+	var touch_secundario_como_click := false
+	if event is InputEventScreenTouch:
+		posicion_pantalla_toque = event.position
+		indice_dedo_toque = event.index
+		if event.pressed:
+			if not e.puntero_activo(event.index):
+				return
+			touch_secundario_como_click = (
+				e.usar_dedo_primario_como_cursor
+				and not e.es_dedo_cursor(event.index)
+			)
+			if touch_secundario_como_click:
+				if e.indice_dedo_cursor() == -1:
+					return
+				posicion_pantalla_toque = e.posicion_dedo_cursor()
+	elif event is InputEventMouseButton:
+		posicion_pantalla_toque = event.position
 	
 	if event is InputEventScreenTouch or event is InputEventMouseButton:
 		var presionado = event.pressed
 		var idx = event.index if event is InputEventScreenTouch else -1
+		var indice_dedo_activo: int = (
+			e.indice_dedo_cursor()
+			if touch_secundario_como_click
+			else idx
+		)
 		if not presionado:
 			if idx == dedo_activo:
 				dedo_activo = -1
@@ -762,14 +792,14 @@ func _input(event):
 			if e.puntero_activo(idx):
 				if e.jugador_de_puntero(idx) != jugador:
 					return
-			elif e.jugador_de_punto(event.position) != jugador:
+			elif e.jugador_de_punto(posicion_pantalla_toque) != jugador:
 				return
-		var pos_ev = _posicion_evento_en_canvas(event.position)
+		var pos_ev = _posicion_evento_en_canvas(posicion_pantalla_toque)
 		if es_spinner and tiempo_actual >= tiempo_objetivo:
-			dedo_activo = idx
+			dedo_activo = indice_dedo_activo
 			pos_dedo = pos_ev
 		elif es_slider and cabeza_resuelta and pos_ev.distance_to(global_position) <= radio * 2.5:
-			dedo_activo = idx
+			dedo_activo = indice_dedo_activo
 			pos_dedo = pos_ev
 	if cabeza_resuelta or es_spinner:
 		return
@@ -785,13 +815,15 @@ func _input(event):
 		pos_toque = _posicion_evento_en_canvas(event.position)
 		indice_dedo = -1
 	elif event is InputEventScreenTouch and event.pressed:
-		if e.es_dedo_cursor(event.index):
-			return
-		if e.jugador_de_punto(event.position) != jugador:
+		if e.jugador_de_puntero(event.index) != jugador:
 			return
 		toco = true
-		pos_toque = _posicion_evento_en_canvas(event.position)
-		indice_dedo = event.index
+		pos_toque = _posicion_evento_en_canvas(posicion_pantalla_toque)
+		indice_dedo = (
+			e.indice_dedo_cursor()
+			if touch_secundario_como_click
+			else event.index
+		)
 	elif event is InputEventKey and event.pressed and not event.echo:
 		var jugador_tecla := e.jugador_de_evento_tecla(event)
 		if jugador_tecla == jugador:
@@ -808,6 +840,7 @@ func _input(event):
 		if desfase >= ventana_50():
 			return
 		var diferencia = absf(desfase)
+		event.set_meta(META_EVENTO_GOLPE_CONSUMIDO, true)
 		cabeza_resuelta = true
 		cabeza_acertada = true
 		if indice_dedo != -1:

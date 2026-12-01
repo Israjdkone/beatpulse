@@ -474,12 +474,13 @@ func _on_portada_descargada(result: int, code: int, _headers: PackedStringArray,
 	_procesar_cola_portadas()
 
 func descargar_mapa(set_id: int, titulo: String):
-	DirAccess.make_dir_recursive_absolute("user://mapas")
+	var directorio_mapas := BeatpulseStorage.directorio_mapas_importacion()
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(directorio_mapas))
 	http_descargar.cancel_request()
 	var limpio = titulo.validate_filename()
 	if limpio == "":
 		limpio = str(set_id)
-	ruta_descarga_actual = "user://mapas/%d %s.osz" % [set_id, limpio]
+	ruta_descarga_actual = "%s/%d %s.osz" % [directorio_mapas, set_id, limpio]
 	nombre_descarga_actual = titulo
 	set_id_descarga_actual = set_id
 	indice_mirror_actual = 0
@@ -627,11 +628,12 @@ func _intentar_auto_descarga() -> void:
 	if _auto_mirror >= MIRRORS_DESCARGA.size():
 		_terminar_auto(false, "No se pudo descargar el mapa en ningún espejo")
 		return
-	DirAccess.make_dir_recursive_absolute("user://mapas")
+	var directorio_mapas := BeatpulseStorage.directorio_mapas_importacion()
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(directorio_mapas))
 	var limpio := _auto_titulo.validate_filename()
 	if limpio == "":
 		limpio = str(_auto_set_id)
-	_auto_ruta = "user://mapas/%d %s.osz" % [_auto_set_id, limpio]
+	_auto_ruta = "%s/%d %s.osz" % [directorio_mapas, _auto_set_id, limpio]
 	if FileAccess.file_exists(_auto_ruta):
 		DirAccess.remove_absolute(_auto_ruta)
 	

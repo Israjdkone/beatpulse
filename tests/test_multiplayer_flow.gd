@@ -16,6 +16,41 @@ func _ejecutar():
 		push_error("La sala multijugador quedó superpuesta al menú principal")
 		quit(1)
 		return
+	var direccion_mj := str(game.get("lbl_mj_direccion").text)
+	if (
+		not direccion_mj.contains("navegador de salas")
+		or direccion_mj.contains(NetScript.ip_local())
+	):
+		push_error("El menú debe usar el navegador de salas sin mostrar la IP local")
+		quit(1)
+		return
+	for nombre_tarjeta in ["TarjetaPerfilMJ", "TarjetaMapaMJ", "TarjetaConexionMJ", "TarjetaJugadoresMJ"]:
+		if game.get("panel_multijugador").find_child(nombre_tarjeta, true, false) == null:
+			push_error("Falta la sección visual %s en el rediseño multijugador" % nombre_tarjeta)
+			quit(1)
+			return
+	if game.get("panel_multijugador").find_child("PanelSalasPublicasMJ", true, false) == null:
+		push_error("Falta el navegador de salas públicas en el menú multijugador")
+		quit(1)
+		return
+	var campo_nombre_sala: LineEdit = game.get("panel_multijugador").find_child(
+		"NombreSalaPublicaMJ",
+		true,
+		false
+	)
+	if campo_nombre_sala == null or campo_nombre_sala.max_length != 48:
+		push_error("Falta el campo para asignar un nombre a las salas públicas")
+		quit(1)
+		return
+	var escape := InputEventKey.new()
+	escape.keycode = KEY_ESCAPE
+	escape.pressed = true
+	game.call("_unhandled_input", escape)
+	if not game.get("panel_menu_principal").visible or game.get("panel_multijugador").visible:
+		push_error("Escape no devolvió al menú principal desde multijugador")
+		quit(1)
+		return
+	game.call("mostrar_multijugador")
 
 	var ruta_mapa := "user://test_multiplayer_flow_%d.osz" % Time.get_ticks_usec()
 	var packer := ZIPPacker.new()

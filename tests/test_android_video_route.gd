@@ -15,6 +15,14 @@ func _run():
 		push_error("La ruta Android no reconoce WebM")
 		quit(1)
 		return
+	if not VideoManagerScript.extension_android("background.3gp"):
+		push_error("La ruta Android no reconoce 3GP")
+		quit(1)
+		return
+	if not VideoManagerScript.extension_android("background.avi"):
+		push_error("La ruta Android debe intentar los contenedores reconocidos por el juego")
+		quit(1)
+		return
 	if VideoManagerScript.extension_android("background.ogv"):
 		push_error("Ogg Theora no debe pasar por el decodificador MediaCodec")
 		quit(1)

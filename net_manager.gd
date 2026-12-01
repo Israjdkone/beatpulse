@@ -18,6 +18,10 @@ signal partida_iniciada(mapa: Dictionary, tiempo_inicio_ms: int)
 signal partida_cancelada(motivo: String)
 signal puntajes_actualizados
 signal partida_terminada
+signal salas_publicas_cambiadas(salas: Array)
+signal ranking_global_recibido(clave_mapa: String, entradas: Array, puesto_local: int, puntuacion_local: int)
+signal ranking_global_actualizado(clave_mapa: String, puesto: int, puntuacion: int)
+signal error_ranking_global(clave_mapa: String, mensaje: String)
 
 const PUERTO_DEFECTO: int = 27015
 const PUERTO_WEBSOCKET_DEFECTO: int = 27016
@@ -27,6 +31,8 @@ const INTERVALO_LATIDO: float = 0.5
 const TIMEOUT_SEG: float = 6.0
 const MAX_PAYLOAD: int = 1 << 20
 const CABECERA: int = 8
+const ENDPOINT_SALAS_PUBLICAS: String = "wss://juego.lecthorium.com/lobby"
+const ENDPOINT_RELAY_PUBLICO: String = "wss://juego.lecthorium.com/sala"
 
 enum Estado { DESCONECTADO, HOSTEANDO, CONECTANDO, CONECTADO }
 
@@ -65,6 +71,17 @@ var _sync_t0: int = 0
 var _sync_mejor_rtt: float = 1e9
 ## Muestras recientes de desfase (ms) para quedarse con la mediana.
 var _muestras_desfase: Array = []
+var _finalizados: Dictionary = {}
+var _lobby_ws: WebSocketPeer = null
+var _lobby_refresh_enviado: bool = false
+var _lobby_outbox: Array[Dictionary] = []
+var salas_publicas: Array = []
+var error_lobby: String = ""
+var _relay_host_mode: bool = false
+var _relay_create_sent: bool = false
+var _relay_join_room_id: String = ""
+var _relay_room_id: String = ""
+var _nombre_sala_publica: String = ""
 
 
 func _ready() -> void:
@@ -73,13 +90,19 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	desconectar()
+	if _lobby_ws != null:
+		_lobby_ws.close()
+		_lobby_ws = null
 
 
 func _process(delta: float) -> void:
-	if es_host:
+	if _relay_host_mode:
+		_poll_servidor_publico()
+	elif es_host:
 		_poll_servidor()
 	else:
 		_poll_cliente()
+	_poll_lobby()
 
 	if estado == Estado.DESCONECTADO:
 		return
@@ -104,6 +127,13 @@ func _process(delta: float) -> void:
 func _todos_listos() -> bool:
 	for id in jugadores.keys():
 		if not _listos.has(int(id)):
+			return false
+	return true
+
+
+func _todos_finalizados() -> bool:
+	for id in jugadores.keys():
+		if not _finalizados.has(int(id)):
 			return false
 	return true
 
@@ -146,6 +176,146 @@ func hostear(puerto: int = PUERTO_DEFECTO, puerto_websocket: int = PUERTO_WEBSOC
 	estado_cambiado.emit()
 	jugadores_cambiados.emit()
 	return true
+
+
+func hostear_publico(
+	nombre_sala: String = "",
+	direccion_relay: String = ENDPOINT_RELAY_PUBLICO
+) -> bool:
+	desconectar()
+	_nombre_sala_publica = nombre_sala.strip_edges()
+	if _nombre_sala_publica.is_empty():
+		_nombre_sala_publica = "Sala de %s" % nombre_local
+	var err := _conectar_websocket(direccion_relay)
+	if err != OK:
+		error_ultimo = "No se pudo iniciar la conexión al relay público (error %d)" % err
+		estado = Estado.DESCONECTADO
+		estado_cambiado.emit()
+		return false
+	_relay_host_mode = true
+	_relay_create_sent = false
+	_relay_room_id = ""
+	es_host = true
+	_mi_id = 1
+	estado = Estado.CONECTANDO
+	error_ultimo = ""
+	jugadores.clear()
+	_buf_cli = PackedByteArray()
+	estado_cambiado.emit()
+	return true
+
+
+func solicitar_salones_publicos(direccion_directorio: String = ENDPOINT_SALAS_PUBLICAS) -> void:
+	if _lobby_ws != null and _lobby_ws.get_ready_state() in [
+		WebSocketPeer.STATE_CONNECTING,
+		WebSocketPeer.STATE_OPEN
+	]:
+		if _lobby_ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+			_lobby_ws.send_text(JSON.stringify({"op": "refresh"}))
+		return
+	_lobby_ws = WebSocketPeer.new()
+	_lobby_ws.inbound_buffer_size = MAX_PAYLOAD + CABECERA
+	_lobby_ws.outbound_buffer_size = MAX_PAYLOAD + CABECERA
+	_lobby_ws.max_queued_packets = 64
+	var err := _lobby_ws.connect_to_url(direccion_directorio)
+	if err != OK:
+		_lobby_ws = null
+		error_lobby = "No se pudo conectar al directorio de salas (error %d)" % err
+		salas_publicas_cambiadas.emit([])
+		return
+	_lobby_refresh_enviado = false
+	error_lobby = ""
+
+
+func solicitar_ranking_global(
+	clave_mapa: String,
+	id_jugador: String,
+	direccion_directorio: String = ENDPOINT_SALAS_PUBLICAS
+) -> void:
+	_encolar_comando_lobby({
+		"op": "leaderboard_get",
+		"map_key": clave_mapa,
+		"player_id": id_jugador
+	}, clave_mapa, direccion_directorio)
+
+
+func enviar_puntaje_global(
+	clave_mapa: String,
+	id_jugador: String,
+	nombre_jugador: String,
+	score: int,
+	accuracy: float,
+	max_combo: int,
+	direccion_directorio: String = ENDPOINT_SALAS_PUBLICAS
+) -> void:
+	_encolar_comando_lobby({
+		"op": "leaderboard_submit",
+		"map_key": clave_mapa,
+		"player_id": id_jugador,
+		"name": nombre_jugador,
+		"score": score,
+		"accuracy": accuracy,
+		"max_combo": max_combo
+	}, clave_mapa, direccion_directorio)
+
+
+func _encolar_comando_lobby(
+	comando: Dictionary,
+	clave_mapa: String,
+	direccion_directorio: String
+) -> void:
+	if clave_mapa.length() != 64:
+		error_ranking_global.emit(clave_mapa, "huella de mapa inválida")
+		return
+	if _lobby_outbox.size() >= 32:
+		error_ranking_global.emit(clave_mapa, "demasiadas solicitudes pendientes")
+		return
+	if _lobby_ws == null or _lobby_ws.get_ready_state() == WebSocketPeer.STATE_CLOSED:
+		solicitar_salones_publicos(direccion_directorio)
+	if _lobby_ws == null:
+		error_ranking_global.emit(
+			clave_mapa,
+			error_lobby if not error_lobby.is_empty() else "no se pudo conectar al servidor"
+		)
+		return
+	_lobby_outbox.append({"command": comando, "map_key": clave_mapa})
+
+
+func unirse_sala_publica(
+	room_id: String,
+	direccion_relay: String = ENDPOINT_RELAY_PUBLICO
+) -> bool:
+	if room_id.strip_edges().is_empty():
+		error_ultimo = "La sala seleccionada no tiene un identificador válido."
+		estado_cambiado.emit()
+		return false
+	desconectar()
+	var err := _conectar_websocket(direccion_relay)
+	if err != OK:
+		error_ultimo = "No se pudo iniciar la conexión al relay público (error %d)" % err
+		estado = Estado.DESCONECTADO
+		estado_cambiado.emit()
+		return false
+	_relay_join_room_id = room_id
+	estado = Estado.CONECTANDO
+	error_ultimo = ""
+	es_host = false
+	_mi_id = 0
+	_buf_cli = PackedByteArray()
+	jugadores.clear()
+	estado_cambiado.emit()
+	return true
+
+
+func _conectar_websocket(direccion: String) -> int:
+	_cliente_ws = WebSocketPeer.new()
+	_cliente_ws.inbound_buffer_size = MAX_PAYLOAD + CABECERA
+	_cliente_ws.outbound_buffer_size = MAX_PAYLOAD + CABECERA
+	_cliente_ws.max_queued_packets = 64
+	var err := _cliente_ws.connect_to_url(direccion)
+	if err != OK:
+		_cliente_ws = null
+	return err
 
 
 func _parsear_endpoint(entrada: String, puerto_defecto: int) -> Dictionary:
@@ -195,14 +365,9 @@ func unirse(direccion: String, puerto: int = PUERTO_DEFECTO) -> bool:
 
 	var host := str(endpoint["host"])
 	if bool(endpoint.get("websocket", false)):
-		_cliente_ws = WebSocketPeer.new()
-		_cliente_ws.inbound_buffer_size = MAX_PAYLOAD + CABECERA
-		_cliente_ws.outbound_buffer_size = MAX_PAYLOAD + CABECERA
-		_cliente_ws.max_queued_packets = 64
-		var err_ws := _cliente_ws.connect_to_url(host)
+		var err_ws := _conectar_websocket(host)
 		if err_ws != OK:
 			error_ultimo = "No se pudo iniciar WebSocket con %s (error %d)" % [host, err_ws]
-			_cliente_ws = null
 			estado = Estado.DESCONECTADO
 			estado_cambiado.emit()
 			return false
@@ -235,6 +400,8 @@ func unirse(direccion: String, puerto: int = PUERTO_DEFECTO) -> bool:
 
 
 func desconectar() -> void:
+	if _relay_host_mode and _cliente_ws != null and _cliente_ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+		_cliente_ws.send_text(JSON.stringify({"op": "close_room"}))
 	if _servidor != null:
 		_servidor.stop()
 		_servidor = null
@@ -264,6 +431,11 @@ func desconectar() -> void:
 	_buf_cli = PackedByteArray()
 
 	es_host = false
+	_relay_host_mode = false
+	_relay_create_sent = false
+	_relay_join_room_id = ""
+	_relay_room_id = ""
+	_nombre_sala_publica = ""
 	_mi_id = 1
 	_siguiente_id = 2
 	jugadores.clear()
@@ -279,6 +451,7 @@ func desconectar() -> void:
 	_esperando_listos = false
 	_tiempo_espera_listos = 0.0
 	_listos.clear()
+	_finalizados.clear()
 	if estado != Estado.DESCONECTADO:
 		estado = Estado.DESCONECTADO
 		estado_cambiado.emit()
@@ -293,6 +466,7 @@ func lista_ordenada() -> Array:
 
 func seleccionar_mapa(mapa: Dictionary) -> void:
 	mapa_actual = mapa.duplicate(true)
+	_actualizar_estado_sala_publica(partida_en_curso)
 
 
 ## El host avisa a los clientes que preparen el mapa. Cuando todos confirman
@@ -303,7 +477,9 @@ func iniciar_partida() -> void:
 	partida_en_curso = true
 	_esperando_listos = false
 	_listos.clear()
+	_finalizados.clear()
 	_listos[1] = true
+	_actualizar_estado_sala_publica(true)
 	_enviar_todos({"t": "preparar", "mapa": mapa_actual})
 	# Si no hay clientes conectados arranca de inmediato.
 	if jugadores.size() <= 1:
@@ -320,6 +496,7 @@ func _lanzar_cuenta_atras() -> void:
 	# Margen para que ambos lados terminen de cargar y se estabilicen.
 	var inicio := Time.get_ticks_msec() + 4000
 	_enviar_todos({"t": "iniciar", "mapa": mapa_actual, "inicio": inicio})
+	_actualizar_estado_sala_publica(true)
 	partida_iniciada.emit(mapa_actual, inicio)
 
 
@@ -346,6 +523,8 @@ func _cancelar_partida(motivo: String) -> void:
 	_esperando_listos = false
 	_tiempo_espera_listos = 0.0
 	_listos.clear()
+	_finalizados.clear()
+	_actualizar_estado_sala_publica(false)
 	partida_cancelada.emit(motivo)
 
 
@@ -404,8 +583,21 @@ func finalizar_partida() -> void:
 	_esperando_listos = false
 	_tiempo_espera_listos = 0.0
 	_listos.clear()
+	_finalizados.clear()
 	_enviar_todos({"t": "fin"})
+	_actualizar_estado_sala_publica(false)
 	partida_terminada.emit()
+
+
+func reportar_final_jugador() -> void:
+	if not activo() or not partida_en_curso:
+		return
+	if es_host:
+		_finalizados[_mi_id] = true
+		if _todos_finalizados():
+			finalizar_partida()
+	else:
+		_enviar_servidor({"t": "fin_jugador"})
 
 
 # ---------------------------------------------------------------- servidor
@@ -523,11 +715,15 @@ func _quitar(id: int) -> void:
 	_ws_bienvenida_enviada.erase(id)
 	_buf_por_id.erase(id)
 	_ultimo_paquete.erase(id)
+	_finalizados.erase(id)
 	if jugadores.erase(id):
 		_difundir_estado()
+		_actualizar_estado_sala_publica(partida_en_curso)
 		jugadores_cambiados.emit()
 		if _esperando_listos and _todos_listos():
 			_lanzar_cuenta_atras()
+		elif partida_en_curso and _todos_finalizados():
+			finalizar_partida()
 
 
 func _procesar_mensaje(id: int, msg: Dictionary) -> void:
@@ -553,6 +749,12 @@ func _procesar_mensaje(id: int, msg: Dictionary) -> void:
 			jugadores[id] = j
 			_enviar_todos({"t": "puntaje", "id": id, "score": j["score"], "combo": j["combo"], "acc": j["acc"]})
 			puntajes_actualizados.emit()
+		"fin_jugador":
+			if not partida_en_curso or not jugadores.has(id):
+				return
+			_finalizados[id] = true
+			if _todos_finalizados():
+				finalizar_partida()
 		"nombre":
 			var j: Dictionary = jugadores.get(id, {})
 			if j.is_empty():
@@ -653,20 +855,205 @@ func _poll_cliente_websocket() -> void:
 	if estado == Estado.CONECTANDO:
 		estado = Estado.CONECTADO
 		_ultimo_paquete[0] = Time.get_ticks_msec()
-		_enviar_servidor({"t": "hola", "nombre": nombre_local, "foto": foto_local, "version": VERSION_PROTOCOLO})
+		if _relay_join_room_id.is_empty():
+			_enviar_servidor({"t": "hola", "nombre": nombre_local, "foto": foto_local, "version": VERSION_PROTOCOLO})
+		else:
+			_cliente_ws.send_text(JSON.stringify({"op": "join_room", "room_id": _relay_join_room_id}))
 		estado_cambiado.emit()
 
 	while _cliente_ws.get_available_packet_count() > 0:
 		var paquete := _cliente_ws.get_packet()
 		if _cliente_ws.was_string_packet():
-			error_ultimo = "El servidor WebSocket envió un paquete de texto inesperado"
-			desconectar()
-			return
+			var control = JSON.parse_string(paquete.get_string_from_utf8())
+			if typeof(control) != TYPE_DICTIONARY:
+				error_ultimo = "El relay envió un mensaje de control inválido."
+				desconectar()
+				return
+			match str(control.get("op", "")):
+				"room_joined":
+					_relay_room_id = str(control.get("room_id", ""))
+				"room_error":
+					error_ultimo = str(control.get("reason", "No se pudo unir a la sala."))
+					desconectar()
+					return
+				"host_disconnected":
+					error_ultimo = "El anfitrión cerró la sala."
+					desconectar()
+					return
+				_:
+					error_ultimo = "El relay envió un mensaje de control inesperado."
+					desconectar()
+					return
+			continue
 		_ultimo_paquete[0] = Time.get_ticks_msec()
 		_buf_cli.append_array(paquete)
 		_drenar(0, false)
 		if estado == Estado.DESCONECTADO:
 			return
+
+
+func _poll_servidor_publico() -> void:
+	if _cliente_ws == null:
+		return
+	_cliente_ws.poll()
+	var ws_state := _cliente_ws.get_ready_state()
+	if ws_state == WebSocketPeer.STATE_CLOSED:
+		error_ultimo = "Se perdió la conexión con el relay público."
+		desconectar()
+		return
+	if ws_state != WebSocketPeer.STATE_OPEN:
+		return
+	if not _relay_create_sent:
+		_relay_create_sent = true
+		_cliente_ws.send_text(JSON.stringify({
+			"op": "create_room",
+			"name": _nombre_sala_publica,
+			"host": nombre_local
+		}))
+	while _cliente_ws.get_available_packet_count() > 0:
+		var paquete := _cliente_ws.get_packet()
+		if _cliente_ws.was_string_packet():
+			var control = JSON.parse_string(paquete.get_string_from_utf8())
+			if typeof(control) == TYPE_DICTIONARY:
+				_procesar_control_relay_host(control)
+			continue
+		if paquete.size() <= 4:
+			continue
+		var id := int(paquete.decode_u32(0))
+		if not jugadores.has(id):
+			continue
+		_ultimo_paquete[id] = Time.get_ticks_msec()
+		var buf: PackedByteArray = _buf_por_id.get(id, PackedByteArray())
+		buf.append_array(paquete.slice(4))
+		_buf_por_id[id] = buf
+		_drenar(id, true)
+
+
+func _procesar_control_relay_host(control: Dictionary) -> void:
+	match str(control.get("op", "")):
+		"room_created":
+			_relay_room_id = str(control.get("room_id", ""))
+			_mi_id = 1
+			_siguiente_id = 2
+			jugadores.clear()
+			jugadores[1] = _nuevo_jugador(nombre_local, 1)
+			jugadores[1]["foto"] = foto_local
+			estado = Estado.HOSTEANDO
+			error_ultimo = ""
+			_actualizar_estado_sala_publica(false)
+			estado_cambiado.emit()
+			jugadores_cambiados.emit()
+		"peer_joined":
+			var id := int(control.get("player_id", 0))
+			if id <= 1 or id > MAX_JUGADORES:
+				return
+			_siguiente_id = maxi(_siguiente_id, id + 1)
+			jugadores[id] = _nuevo_jugador("Jugador %d" % id, id)
+			_ultimo_paquete[id] = Time.get_ticks_msec()
+			_enviar_a(id, {
+				"t": "bienvenida",
+				"id": id,
+				"version": VERSION_PROTOCOLO,
+				"foto": foto_local
+			})
+			_difundir_estado()
+			jugadores_cambiados.emit()
+			puntajes_actualizados.emit()
+		"peer_left":
+			_quitar(int(control.get("player_id", 0)))
+		"room_error":
+			error_ultimo = str(control.get("reason", "El relay rechazó la sala."))
+			desconectar()
+		_:
+			error_ultimo = "El relay envió un mensaje de control inesperado."
+			desconectar()
+
+
+func _poll_lobby() -> void:
+	if _lobby_ws == null:
+		return
+	_lobby_ws.poll()
+	var ws_state := _lobby_ws.get_ready_state()
+	if ws_state == WebSocketPeer.STATE_CLOSED:
+		error_lobby = "Se perdió la conexión con el directorio de salas."
+		_lobby_ws = null
+		_lobby_refresh_enviado = false
+		for solicitud in _lobby_outbox:
+			error_ranking_global.emit(
+				str(solicitud.get("map_key", "")),
+				"se perdió la conexión con el servidor"
+			)
+		_lobby_outbox.clear()
+		salas_publicas.clear()
+		salas_publicas_cambiadas.emit([])
+		return
+	if ws_state != WebSocketPeer.STATE_OPEN:
+		return
+	if not _lobby_refresh_enviado:
+		_lobby_refresh_enviado = true
+		_lobby_ws.send_text(JSON.stringify({"op": "refresh"}))
+	while not _lobby_outbox.is_empty():
+		var solicitud: Dictionary = _lobby_outbox.pop_front()
+		var err := _lobby_ws.send_text(JSON.stringify(solicitud.get("command", {})))
+		if err != OK:
+			error_ranking_global.emit(
+				str(solicitud.get("map_key", "")),
+				"No se pudo enviar la solicitud (error %d)" % err
+			)
+	while _lobby_ws.get_available_packet_count() > 0:
+		var paquete := _lobby_ws.get_packet()
+		if not _lobby_ws.was_string_packet():
+			continue
+		var mensaje = JSON.parse_string(paquete.get_string_from_utf8())
+		if typeof(mensaje) != TYPE_DICTIONARY:
+			continue
+		match str(mensaje.get("op", "")):
+			"rooms":
+				var recibidas: Array = []
+				for sala in mensaje.get("rooms", []):
+					if typeof(sala) == TYPE_DICTIONARY:
+						recibidas.append(sala)
+				salas_publicas = recibidas
+				error_lobby = ""
+				salas_publicas_cambiadas.emit(salas_publicas.duplicate(true))
+			"leaderboard":
+				var entradas: Array = []
+				for entrada in mensaje.get("entries", []):
+					if typeof(entrada) == TYPE_DICTIONARY:
+						entradas.append(entrada)
+				ranking_global_recibido.emit(
+					str(mensaje.get("map_key", "")),
+					entradas,
+					int(mensaje.get("player_rank", 0)),
+					int(mensaje.get("player_score", 0))
+				)
+			"score_submitted":
+				ranking_global_actualizado.emit(
+					str(mensaje.get("map_key", "")),
+					int(mensaje.get("rank", 0)),
+					int(mensaje.get("score", 0))
+				)
+			"leaderboard_error":
+				error_ranking_global.emit(
+					str(mensaje.get("map_key", "")),
+					str(mensaje.get("reason", "solicitud rechazada"))
+				)
+
+
+func _actualizar_estado_sala_publica(en_partida: bool = false) -> void:
+	if not _relay_host_mode or _relay_room_id.is_empty() or _cliente_ws == null:
+		return
+	if _cliente_ws.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		return
+	var titulo_mapa := ""
+	if not mapa_actual.is_empty():
+		titulo_mapa = str(mapa_actual.get("titulo", ""))
+	_cliente_ws.send_text(JSON.stringify({
+		"op": "room_update",
+		"name": _nombre_sala_publica,
+		"map": titulo_mapa,
+		"playing": en_partida
+	}))
 
 
 func _procesar_mensaje_cliente(msg: Dictionary) -> void:
@@ -686,6 +1073,14 @@ func _procesar_mensaje_cliente(msg: Dictionary) -> void:
 				var jh: Dictionary = jugadores.get(1, _nuevo_jugador("Host", 1))
 				jh["foto"] = foto_host
 				jugadores[1] = jh
+			if not _relay_join_room_id.is_empty():
+				_relay_join_room_id = ""
+				_enviar_servidor({
+					"t": "hola",
+					"nombre": nombre_local,
+					"foto": foto_local,
+					"version": VERSION_PROTOCOLO
+				})
 		"error":
 			error_ultimo = str(msg.get("motivo", "El anfitrión rechazó la conexión."))
 			desconectar()
@@ -793,7 +1188,11 @@ func _drenar(id: int, es_servidor: bool) -> void:
 			continue
 		if es_servidor:
 			_procesar_mensaje(id, datos)
-			if not _conexiones.has(id) and not _conexiones_ws.has(id):
+			if (
+				not _conexiones.has(id)
+				and not _conexiones_ws.has(id)
+				and not (_relay_host_mode and jugadores.has(id))
+			):
 				return
 		else:
 			_procesar_mensaje_cliente(datos)
@@ -830,6 +1229,14 @@ func _enviar_latido() -> void:
 func _verificar_timeouts() -> void:
 	var ahora := Time.get_ticks_msec()
 	if es_host:
+		if _relay_host_mode:
+			for id in jugadores.keys():
+				if int(id) == _mi_id:
+					continue
+				var ultimo := int(_ultimo_paquete.get(id, ahora))
+				if (ahora - ultimo) / 1000.0 > TIMEOUT_SEG:
+					_quitar(int(id))
+			return
 		for id in _conexiones.keys().duplicate():
 			var ultimo := int(_ultimo_paquete.get(id, ahora))
 			if (ahora - ultimo) / 1000.0 > TIMEOUT_SEG:
@@ -847,6 +1254,13 @@ func _verificar_timeouts() -> void:
 
 func _enviar_todos(msg: Dictionary) -> void:
 	var paquete := _empaquetar(msg)
+	if _relay_host_mode:
+		if _cliente_ws != null and _cliente_ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+			_cliente_ws.send_text(JSON.stringify({
+				"op": "broadcast",
+				"data": Marshalls.raw_to_base64(paquete)
+			}))
+		return
 	for id in _conexiones.keys():
 		var c: StreamPeerTCP = _conexiones[id]
 		if c == null:
@@ -861,6 +1275,19 @@ func _enviar_todos(msg: Dictionary) -> void:
 
 
 func _enviar_a(id: int, msg: Dictionary) -> void:
+	if _relay_host_mode:
+		if (
+			id > 1
+			and jugadores.has(id)
+			and _cliente_ws != null
+			and _cliente_ws.get_ready_state() == WebSocketPeer.STATE_OPEN
+		):
+			_cliente_ws.send_text(JSON.stringify({
+				"op": "send",
+				"player_id": id,
+				"data": Marshalls.raw_to_base64(_empaquetar(msg))
+			}))
+		return
 	var c: StreamPeerTCP = _conexiones.get(id, null)
 	if c != null:
 		if c.get_status() == StreamPeerTCP.STATUS_CONNECTED:

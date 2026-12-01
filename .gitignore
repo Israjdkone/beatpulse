@@ -12,3 +12,10 @@
 !/android/beatpulse-video-plugin/**
 /android/beatpulse-video-plugin/.gradle/
 /android/beatpulse-video-plugin/**/build/
+/addons/beatpulse_android_video/bin/
+server/.venv/
+server/leaderboard.sqlite3
+server/leaderboard.sqlite3-shm
+server/leaderboard.sqlite3-wal
+__pycache__/
+*.py[cod]

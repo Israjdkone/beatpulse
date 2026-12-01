@@ -2,7 +2,7 @@ class_name VideoManager
 extends Node
 
 const DIR_CACHE = "user://cache_video"
-const EXT_VIDEO = ["mp4", "avi", "flv", "mkv", "webm", "mov", "m4v", "wmv", "mpg", "mpeg", "ogv"]
+const EXT_VIDEO = ["mp4", "avi", "flv", "mkv", "webm", "mov", "m4v", "wmv", "mpg", "mpeg", "ogv", "3gp"]
 
 var reproductor: VideoStreamPlayer
 var reproductor_nativo: VideoStreamPlayer
@@ -36,7 +36,7 @@ static func extension_nativa(nombre: String) -> bool:
 	return nombre.get_extension().to_lower() == "ogv"
 
 static func extension_android(nombre: String) -> bool:
-	return ["mp4", "m4v", "webm", "mkv", "3gp"].has(nombre.get_extension().to_lower())
+	return es_video(nombre) and not extension_nativa(nombre)
 
 
 static func _buscar_ffmpeg() -> String:
@@ -53,7 +53,7 @@ func crear_reproductor_nativo() -> VideoStreamPlayer:
 	reproductor_nativo.expand = true
 	reproductor_nativo.loop = false
 	reproductor_nativo.volume_db = -80.0
-	reproductor_nativo.z_index = -10
+	reproductor_nativo.z_index = -8
 	reproductor_nativo.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	reproductor_nativo.visible = false
 	return reproductor_nativo
@@ -99,7 +99,7 @@ func crear_reproductor() -> VideoStreamPlayer:
 	reproductor.expand = true
 	reproductor.loop = false
 	reproductor.volume_db = -80.0
-	reproductor.z_index = -10
+	reproductor.z_index = -8
 	reproductor.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	reproductor.visible = false
 	return reproductor

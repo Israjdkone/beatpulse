@@ -13,6 +13,7 @@ var _puntos_estela_dibujo: PackedVector2Array = PackedVector2Array()
 var _colores_estela_dibujo: PackedColorArray = PackedColorArray()
 var pausado: bool = false
 var ultimo_spawn_estela: Vector2 = Vector2.ZERO
+var etiqueta_diagnostico: Label
 
 const VIDA_ESTELA = 0.22
 const DISTANCIA_ESTELA = 3.5
@@ -23,6 +24,14 @@ func _ready():
 	lienzo = Node2D.new()
 	lienzo.draw.connect(_on_dibujar)
 	add_child(lienzo)
+	if OS.has_feature("mobile") and OS.is_debug_build():
+		etiqueta_diagnostico = Label.new()
+		etiqueta_diagnostico.position = Vector2(12.0, 12.0)
+		etiqueta_diagnostico.size = Vector2(900.0, 90.0)
+		etiqueta_diagnostico.add_theme_color_override("font_color", Color(1.0, 0.9, 0.25))
+		etiqueta_diagnostico.add_theme_font_size_override("font_size", 18)
+		etiqueta_diagnostico.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(etiqueta_diagnostico)
 	_ocultar_mouse_nativo()
 
 func _exit_tree():
@@ -66,6 +75,7 @@ func reafirmar_estado():
 		lienzo.visible = true
 
 func _process(delta: float):
+	_actualizar_diagnostico()
 	if pausado:
 		return
 	_mantener_mouse_oculto()
@@ -100,6 +110,41 @@ func _process(delta: float):
 		ultimo_spawn_estela = pos_actual
 		
 	lienzo.queue_redraw()
+
+
+func _actualizar_diagnostico() -> void:
+	if etiqueta_diagnostico == null:
+		return
+	var entrada := EntradaMgr.instancia
+	if entrada == null:
+		etiqueta_diagnostico.text = "Touch: sin entrada"
+		return
+	var pos_pantalla := entrada.posicion_ultimo_puntero()
+	var pos_canvas := get_viewport().get_canvas_transform().affine_inverse() * pos_pantalla
+	var distancia_mas_cercana := INF
+	var nota_cercana: Node2D
+	var juego := get_parent()
+	var contenedor = juego.get("contenedor_notas") if juego != null else null
+	if contenedor is Node:
+		for nodo in contenedor.get_children():
+			if not nodo is Node2D or nodo.get("cabeza_resuelta"):
+				continue
+			var distancia := (nodo as Node2D).global_position.distance_to(pos_canvas)
+			if distancia < distancia_mas_cercana:
+				distancia_mas_cercana = distancia
+				nota_cercana = nodo
+	var linea_nota := "sin notas activas"
+	if nota_cercana != null:
+		linea_nota = "nota %d dist=%.1f" % [
+			int(nota_cercana.get("numero_combo")),
+			distancia_mas_cercana
+		]
+	etiqueta_diagnostico.text = "%s\ncursor=%s canvas=%s %s" % [
+		entrada.diagnostico_ultimo_toque,
+		pos_pantalla,
+		pos_canvas,
+		linea_nota
+	]
 
 func _agregar_punto_estela(posicion: Vector2) -> void:
 	estela_puntos.append(posicion)

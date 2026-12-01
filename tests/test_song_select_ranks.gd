@@ -212,6 +212,9 @@ func _ejecutar():
 	var texturas: Dictionary = skin_manager.get("texturas")
 	texturas["menu-background"] = datos_fondo_skin
 	skin_manager.set("texturas", texturas)
+	game.get("fondo_sprite").texture = null
+	game.set("video_activo", false)
+	game.call("_actualizar_fondo_selector")
 	game.call("_aplicar_skin_selector")
 	var fondo_selector: TextureRect = game.get("fondo_selector_skin")
 	if not fondo_selector.visible or fondo_selector.texture != datos_fondo_skin["tex"]:

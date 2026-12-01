@@ -13,6 +13,7 @@ signal boton_mouse_pulsado(button_index: int)
 
 ## Id reservado para el puntero del mouse (los dedos usan su index de touch).
 const PUNTERO_MOUSE: int = -1
+const MAX_DEDOS_ACTIVOS: int = 5
 
 const TECLAS_J1: Array[int] = [KEY_Z, KEY_X]
 const TECLAS_J2: Array[int] = [KEY_N, KEY_M]
@@ -28,8 +29,10 @@ var punteros: Dictionary = {}
 
 var _contador_t: int = 0
 var _dedo_cursor: int = -1
+var _dedos_ignorados: Dictionary = {}
 var _mouse_presionado: bool = false
 var _mouse_pos: Vector2 = Vector2.ZERO
+var diagnostico_ultimo_toque: String = "sin toque"
 var _botones_mouse_presionados: Dictionary = {}
 var _teclas_presionadas: Dictionary = {}
 var bloqueada: bool = false
@@ -40,6 +43,10 @@ const META_EVENTO_VISUAL_REGISTRADO: StringName = &"beatpulse_visual_input_regis
 func _enter_tree():
 	instancia = self
 
+func _ready():
+	if usar_dedo_primario_como_cursor:
+		_mouse_pos = get_viewport().get_visible_rect().size * 0.5
+
 func _exit_tree():
 	if instancia == self:
 		instancia = null
@@ -48,6 +55,7 @@ func configurar_jugadores(lista: Array):
 	jugadores = lista
 	punteros.clear()
 	_dedo_cursor = -1
+	_dedos_ignorados.clear()
 	_botones_mouse_presionados.clear()
 	_mouse_presionado = false
 	_teclas_presionadas.clear()
@@ -57,6 +65,7 @@ func establecer_bloqueada(valor: bool):
 	if bloqueada:
 		punteros.clear()
 		_dedo_cursor = -1
+		_dedos_ignorados.clear()
 		_botones_mouse_presionados.clear()
 		_mouse_presionado = false
 		_teclas_presionadas.clear()
@@ -65,6 +74,7 @@ func limpiar():
 	jugadores.clear()
 	punteros.clear()
 	_dedo_cursor = -1
+	_dedos_ignorados.clear()
 	_botones_mouse_presionados.clear()
 	_teclas_presionadas.clear()
 	_mouse_presionado = false
@@ -85,12 +95,43 @@ func teclas_de_jugador(id_jugador: int) -> Array:
 	return []
 
 func _input(event):
+	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
+		if event is InputEventMouseButton:
+			return
+		if (
+			event is InputEventMouseMotion
+			and usar_dedo_primario_como_cursor
+			and _dedo_cursor != -1
+			and punteros.has(_dedo_cursor)
+		):
+			return
 	registrar_evento_visual(event)
+	if event is InputEventScreenTouch:
+		diagnostico_ultimo_toque = (
+			"touch %d %s pos=%s block=%s cursor=%d active=%d"
+			% [
+				event.index,
+				"down" if event.pressed else "up",
+				event.position,
+				bloqueada,
+				_dedo_cursor,
+				punteros.size()
+			]
+		)
 	if bloqueada:
 		return
 	if event is InputEventScreenTouch:
 		if event.pressed:
-			var jid = jugador_de_punto(event.position)
+			if _dedos_ignorados.has(event.index) or punteros.has(event.index):
+				return
+			if _cantidad_dedos_activos() >= MAX_DEDOS_ACTIVOS:
+				_dedos_ignorados[event.index] = true
+				return
+			var jid := jugador_de_punto(event.position)
+			if usar_dedo_primario_como_cursor and _dedo_cursor != -1:
+				var jugador_cursor := jugador_de_puntero(_dedo_cursor)
+				if jugador_cursor >= 0:
+					jid = jugador_cursor
 			if jid < 0:
 				return
 			_contador_t += 1
@@ -103,18 +144,33 @@ func _input(event):
 			}
 			if usar_dedo_primario_como_cursor and _dedo_cursor == -1:
 				_dedo_cursor = event.index
+				_mouse_pos = event.position
+			diagnostico_ultimo_toque = (
+				"registered %d cursor=%d pos=%s active=%d"
+				% [event.index, _dedo_cursor, punteros[event.index]["pos"], punteros.size()]
+			)
 			toque_iniciado.emit(event.index, event.position)
 		else:
+			if _dedos_ignorados.erase(event.index):
+				return
+			if event.index == _dedo_cursor and punteros.has(event.index):
+				_mouse_pos = punteros[event.index]["pos"]
 			if punteros.has(event.index):
 				punteros.erase(event.index)
 			if event.index == _dedo_cursor:
 				_dedo_cursor = _siguiente_dedo_cursor()
+				if _dedo_cursor != -1:
+					_mouse_pos = punteros[_dedo_cursor]["pos"]
 			toque_terminado.emit(event.index)
 	elif event is InputEventScreenDrag:
+		if _dedos_ignorados.has(event.index):
+			return
 		if punteros.has(event.index):
 			_contador_t += 1
 			punteros[event.index]["pos"] = event.position
 			punteros[event.index]["t"] = _contador_t
+			if event.index == _dedo_cursor:
+				_mouse_pos = event.position
 			toque_movido.emit(event.index, event.position)
 	elif event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
 		var habia_puntero_mouse = punteros.has(PUNTERO_MOUSE)
@@ -219,6 +275,9 @@ func puntero_activo(indice: int) -> bool:
 func es_dedo_cursor(indice: int) -> bool:
 	return usar_dedo_primario_como_cursor and _dedo_cursor != -1 and indice == _dedo_cursor and punteros.has(indice)
 
+func indice_dedo_cursor() -> int:
+	return _dedo_cursor if es_dedo_cursor(_dedo_cursor) else -1
+
 func posicion_dedo_cursor() -> Vector2:
 	if es_dedo_cursor(_dedo_cursor):
 		return punteros[_dedo_cursor]["pos"]
@@ -309,3 +368,11 @@ func boton_mouse_presionado(button_index: int) -> bool:
 ## Cantidad de punteros activos.
 func cantidad_punteros() -> int:
 	return punteros.size()
+
+
+func _cantidad_dedos_activos() -> int:
+	var total := 0
+	for indice in punteros:
+		if int(indice) != PUNTERO_MOUSE:
+			total += 1
+	return total

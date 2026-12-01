@@ -172,7 +172,7 @@ func _ejecutar():
 		quit(1)
 		return
 
-	game.call("_actualizar_evento_descanso", 12.1)
+	game.call("_mostrar_evento_descanso", "pass")
 	if (
 		game.get("tipo_evento_descanso") != "pass"
 		or not contenedor_evento.visible
@@ -193,7 +193,14 @@ func _ejecutar():
 		push_error("No se pudieron preparar las imágenes de prueba para la skin de descansos")
 		quit(1)
 		return
-	skin_manager.cargar_skin("beatpulse-break-selection-test")
+	game.set_process(false)
+	var frames_antes_carga_skin := Engine.get_process_frames()
+	await skin_manager.cargar_skin_progresivamente("beatpulse-break-selection-test")
+	if Engine.get_process_frames() <= frames_antes_carga_skin:
+		push_error("La carga progresiva de skins debe ceder frames para mantener la interfaz activa")
+		quit(1)
+		return
+	game.call("_actualizar_evento_descanso", 12.1)
 	var datos_skin_pass: Dictionary = skin_manager.obtener_textura("section-pass")
 	if datos_skin_pass.get("tex") == null or datos_skin_pass.get("hd", true):
 		push_error("La skin no cargó section-pass desde su archivo")
