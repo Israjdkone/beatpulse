@@ -2,6 +2,13 @@ extends SceneTree
 
 const NetScript = preload("res://net_manager.gd")
 
+class DescargadorSimulado:
+	extends Control
+	signal descarga_automatica_terminada(exito: bool, ruta: String, mensaje: String)
+	var solicitudes: Array = []
+	func descargar_automatico(artista: String, titulo: String, version: String, id: int, huella: String) -> void:
+		solicitudes.append([artista, titulo, version, id, huella])
+
 func _initialize():
 	call_deferred("_ejecutar")
 
@@ -66,6 +73,7 @@ AudioLeadIn: 1000
 Title:Test map
 Artist:Test artist
 Version:Normal
+BeatmapSetID:123456
 [Difficulty]
 CircleSize:4
 ApproachRate:5
@@ -100,6 +108,57 @@ SliderTickRate:1
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(ruta_mapa))
 		quit(1)
 		return
+	var metadatos: Dictionary = game.call("leer_metadatos_osz", ruta_mapa)
+	if int(metadatos["dificultades"][0].get("beatmapset_id", 0)) != 123456:
+		push_error("La biblioteca debe conservar el ID del beatmapset para el multijugador")
+		quit(1)
+		return
+	var descargador = game.get("ventana_osu")
+	var resultados_descarga: Array = []
+	descargador.descarga_automatica_terminada.connect(
+		func(ok: bool, ruta: String, _mensaje: String): resultados_descarga.append([ok, ruta])
+	)
+	var carpeta_mapas: String = BeatpulseStorage.directorio_mapas_importacion()
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(carpeta_mapas))
+	var titulo_unico := "prueba-%d" % Time.get_ticks_usec()
+	var existente := "%s/123456 %s.osz" % [carpeta_mapas, titulo_unico]
+	var archivo_existente := FileAccess.open(existente, FileAccess.WRITE)
+	archivo_existente.store_string("mapa existente")
+	archivo_existente.close()
+	var temporal := "%s/.prueba-%d.part" % [carpeta_mapas, Time.get_ticks_usec()]
+	if DirAccess.copy_absolute(ProjectSettings.globalize_path(ruta_mapa), ProjectSettings.globalize_path(temporal)) != OK:
+		push_error("No se pudo preparar la descarga de prueba")
+		quit(1)
+		return
+	descargador.set("_auto_activo", true)
+	descargador.set("_auto_set_id", 123456)
+	descargador.set("_auto_titulo", titulo_unico)
+	descargador.set("_auto_hash_esperado", hash_mapa)
+	descargador.set("_auto_ruta_temporal", temporal)
+	descargador.call("_on_auto_descarga", HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), PackedByteArray())
+	if resultados_descarga.size() != 1 or not resultados_descarga[0][0] or not FileAccess.file_exists(resultados_descarga[0][1]):
+		push_error("La descarga debe guardar una dificultad con huella idéntica")
+		quit(1)
+		return
+	if FileAccess.get_file_as_string(existente) != "mapa existente":
+		push_error("La descarga no debe sobrescribir mapas existentes")
+		quit(1)
+		return
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(str(resultados_descarga[0][1])))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(existente))
+	resultados_descarga.clear()
+	DirAccess.copy_absolute(ProjectSettings.globalize_path(ruta_mapa), ProjectSettings.globalize_path(temporal))
+	descargador.set("_auto_activo", true)
+	descargador.set("_auto_ruta_temporal", temporal)
+	descargador.set("_auto_hash_esperado", "0".repeat(64))
+	descargador.set("_auto_mirror", descargador.MIRRORS_DESCARGA.size() - 1)
+	descargador.set("_auto_busqueda_realizada", true)
+	descargador.set("_auto_busqueda_alternativa", true)
+	descargador.call("_on_auto_descarga", HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), PackedByteArray())
+	if resultados_descarga.size() != 1 or resultados_descarga[0][0] or FileAccess.file_exists(temporal):
+		push_error("Una descarga con huella distinta debe rechazarse y limpiarse")
+		quit(1)
+		return
 	var descriptor_mapa := {
 		"titulo": "Test map",
 		"artista": "Test artist",
@@ -114,11 +173,23 @@ SliderTickRate:1
 		return
 	var hash_incorrecto := descriptor_mapa.duplicate()
 	hash_incorrecto["hash_sha256"] = "0".repeat(64)
-	if game.call("_seleccionar_mapa_de_red", hash_incorrecto) or str(game.get("_mj_error_mapa")) == "":
+	if game.call("_seleccionar_mapa_de_red", hash_incorrecto, false) or str(game.get("_mj_error_mapa")) == "":
 		push_error("Se aceptó una dificultad cuyo contenido no coincide")
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(ruta_mapa))
 		quit(1)
 		return
+	var descargador_simulado := DescargadorSimulado.new()
+	root.add_child(descargador_simulado)
+	game.set("ventana_osu", descargador_simulado)
+	hash_incorrecto["beatmapset_id"] = 123456
+	game.call("_seleccionar_mapa_de_red", hash_incorrecto)
+	if descargador_simulado.solicitudes.size() != 1 or descargador_simulado.solicitudes[0][3] != 123456 or descargador_simulado.solicitudes[0][4] != "0".repeat(64):
+		push_error("Una versión distinta instalada debe solicitar el beatmapset y la huella exactos")
+		quit(1)
+		return
+	game.set("ventana_osu", descargador)
+	game.get("_mj_mapa_pendiente").clear()
+	descargador_simulado.queue_free()
 
 	game.call("_abrir_selector_mapa_mj")
 	if game.get("panel_menu_principal").visible or game.get("panel_multijugador").visible or not game.get("panel_selector").visible:

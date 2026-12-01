@@ -8,6 +8,9 @@ var reproductor: VideoStreamPlayer
 var reproductor_nativo: VideoStreamPlayer
 var _proceso: int = -1
 var _ruta_salida: String = ""
+var _ruta_salida_temporal: String = ""
+var _ruta_entrada_temporal: String = ""
+var _directorio_temporal: String = ""
 var _en_progreso: bool = false
 var _cancelado: bool = false
 
@@ -16,6 +19,9 @@ signal conversion_terminada(ruta_ogv: String, exito: bool)
 
 func _ready() -> void:
 	DirAccess.make_dir_recursive_absolute(DIR_CACHE)
+
+func _exit_tree() -> void:
+	cancelar()
 
 
 static func es_video(nombre: String) -> bool:
@@ -30,7 +36,7 @@ static func ffmpeg_disponible() -> bool:
 
 ## El reproductor de Godot solo decodifica Ogg Theora sin una extensión adicional.
 static func video_nativo_disponible() -> bool:
-	return OS.has_feature("android") or OS.has_feature("ios")
+	return true
 
 static func extension_nativa(nombre: String) -> bool:
 	return nombre.get_extension().to_lower() == "ogv"
@@ -129,6 +135,8 @@ func cargar_video(ruta_osz: String, nombre_video: String) -> VideoStreamTheora:
 
 func convertir(ruta_osz: String, nombre_video: String) -> void:
 	if _en_progreso:
+		push_error("Ya hay una conversión de video en curso.")
+		conversion_terminada.emit("", false)
 		return
 	var ffmpeg = _buscar_ffmpeg()
 	if ffmpeg == "":
@@ -140,34 +148,40 @@ func convertir(ruta_osz: String, nombre_video: String) -> void:
 		conversion_terminada.emit(salida, true)
 		return
 	
-	var tmp_dir = "%s/tmp_%s" % [DIR_CACHE, clave_cache(ruta_osz, nombre_video)]
+	var tmp_dir = "%s/tmp_%s_%d_%d" % [DIR_CACHE, clave_cache(ruta_osz, nombre_video), OS.get_process_id(), Time.get_ticks_usec()]
 	DirAccess.make_dir_recursive_absolute(tmp_dir)
 	var entrada = ProjectSettings.globalize_path("%s/%s" % [tmp_dir, nombre_video.get_file()])
+	_directorio_temporal = tmp_dir
+	_ruta_entrada_temporal = entrada
 	
 	var zip = ZIPReader.new()
 	if zip.open(ruta_osz) != OK:
+		_limpiar_tmp()
 		conversion_terminada.emit("", false)
 		return
 	var bytes = zip.read_file(nombre_video)
 	zip.close()
 	if bytes.is_empty():
+		_limpiar_tmp()
 		conversion_terminada.emit("", false)
 		return
 	var f = FileAccess.open(entrada, FileAccess.WRITE)
 	if f == null:
+		_limpiar_tmp()
 		conversion_terminada.emit("", false)
 		return
 	f.store_buffer(bytes)
 	f.close()
 	
 	_ruta_salida = salida
-	var salida_abs = ProjectSettings.globalize_path(salida)
+	_ruta_salida_temporal = "%s/salida.ogv" % tmp_dir
+	var salida_abs = ProjectSettings.globalize_path(_ruta_salida_temporal)
 	_cancelado = false
 	_en_progreso = true
 	_proceso = OS.create_process(ffmpeg, [
 		"-y", "-v", "error",
 		"-i", entrada,
-		"-c:v", "libtheora", "-q:v", "7",
+		"-c:v", "libtheora", "-speed_level", "3", "-q:v", "7",
 		"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
 		"-an",
 		salida_abs
@@ -186,26 +200,32 @@ func _process(_delta: float) -> void:
 	var codigo = OS.get_process_exit_code(_proceso)
 	_proceso = -1
 	_en_progreso = false
-	var exito = codigo == 0 and FileAccess.file_exists(_ruta_salida)
-	if not exito and FileAccess.file_exists(_ruta_salida):
-		DirAccess.remove_absolute(_ruta_salida)
+	var exito = codigo == 0 and FileAccess.file_exists(_ruta_salida_temporal)
+	if exito:
+		var error := DirAccess.rename_absolute(
+			ProjectSettings.globalize_path(_ruta_salida_temporal),
+			ProjectSettings.globalize_path(_ruta_salida)
+		)
+		exito = error == OK
+		if not exito:
+			push_error("No se pudo guardar la caché del video (error %d)." % error)
 	_limpiar_tmp()
 	conversion_terminada.emit(_ruta_salida if exito else "", exito)
 
 
 func _limpiar_tmp() -> void:
-	var d = DirAccess.open(DIR_CACHE)
-	if d == null:
-		return
-	for sub in d.get_directories():
-		if not sub.begins_with("tmp_"):
-			continue
-		var ruta_sub = "%s/%s" % [DIR_CACHE, sub]
-		var ds = DirAccess.open(ruta_sub)
-		if ds != null:
-			for arch in ds.get_files():
-				ds.remove(arch)
-		DirAccess.remove_absolute(ruta_sub)
+	if not _ruta_entrada_temporal.is_empty() and FileAccess.file_exists(_ruta_entrada_temporal):
+		if DirAccess.remove_absolute(_ruta_entrada_temporal) != OK:
+			push_warning("No se pudo borrar el video temporal de entrada.")
+	if not _ruta_salida_temporal.is_empty() and FileAccess.file_exists(_ruta_salida_temporal):
+		if DirAccess.remove_absolute(ProjectSettings.globalize_path(_ruta_salida_temporal)) != OK:
+			push_warning("No se pudo borrar la conversión temporal de video.")
+	if not _directorio_temporal.is_empty():
+		if DirAccess.remove_absolute(ProjectSettings.globalize_path(_directorio_temporal)) != OK:
+			push_warning("No se pudo borrar el directorio temporal de video.")
+	_ruta_entrada_temporal = ""
+	_ruta_salida_temporal = ""
+	_directorio_temporal = ""
 
 
 func esta_convirtiendo() -> bool:
@@ -215,6 +235,10 @@ func esta_convirtiendo() -> bool:
 func cancelar() -> void:
 	_cancelado = true
 	if _proceso > 0 and OS.is_process_running(_proceso):
-		OS.kill(_proceso)
+		var error := OS.kill(_proceso)
+		if error != OK:
+			push_error("No se pudo detener la conversión de video (error %d)." % error)
+			return
 	_proceso = -1
 	_en_progreso = false
+	_limpiar_tmp()

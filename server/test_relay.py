@@ -674,6 +674,87 @@ class RoomRelayTests(unittest.IsolatedAsyncioTestCase):
             await first.send(json.dumps({"op": "account_resume", "token": owner["token"]}))
             self.assertEqual((await self._json(first))["op"], "account_error")
 
+    async def test_remembered_session_survives_restart_and_logout_revokes_it(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sessions.sqlite3"
+            relay = RoomRelay(path)
+            async with serve(relay.handler, "127.0.0.1", 0) as server:
+                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/lobby"
+                async with connect(url) as client:
+                    await self._json(client)
+                    await self._json(client)
+                    await client.send(json.dumps({
+                        "op": "account_register", "username": "Remembered",
+                        "password": "test-password-123", "remember": True,
+                    }))
+                    account = await self._json(client)
+                    self.assertTrue(account["remembered"])
+                    stored = relay._database.execute(
+                        "SELECT token_hash FROM remembered_sessions"
+                    ).fetchone()[0]
+                    self.assertEqual(stored, hashlib.sha256(account["token"].encode("ascii")).digest())
+                    self.assertNotEqual(stored, account["token"].encode("ascii"))
+            relay.close()
+
+            relay = RoomRelay(path)
+            async with serve(relay.handler, "127.0.0.1", 0) as server:
+                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/lobby"
+                async with connect(url) as client, connect(url) as other:
+                    for websocket in (client, other):
+                        await self._json(websocket)
+                        await self._json(websocket)
+                    await client.send(json.dumps({"op": "account_resume", "token": account["token"]}))
+                    resumed = await self._json(client)
+                    self.assertEqual(resumed["account_id"], account["account_id"])
+                    self.assertTrue(resumed["remembered"])
+                    await other.send(json.dumps({"op": "account_resume", "token": account["token"]}))
+                    expired = await self._json(client)
+                    self.assertEqual(expired["op"], "account_expired")
+                    self.assertFalse(expired["token_revoked"])
+                    self.assertTrue((await self._json(other))["remembered"])
+                    await other.send(json.dumps({"op": "account_logout"}))
+                    self.assertEqual((await self._json(other))["op"], "account_logged_out")
+            relay.close()
+
+            relay = RoomRelay(path)
+            async with serve(relay.handler, "127.0.0.1", 0) as server:
+                url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/lobby"
+                async with connect(url) as client:
+                    await self._json(client)
+                    await self._json(client)
+                    await client.send(json.dumps({"op": "account_resume", "token": account["token"]}))
+                    self.assertEqual((await self._json(client))["op"], "account_error")
+            relay.close()
+
+    async def test_new_login_revokes_the_previous_remembered_token(self) -> None:
+        async with (
+            connect(f"{self.url}/lobby") as first,
+            connect(f"{self.url}/lobby") as second,
+        ):
+            for websocket in (first, second):
+                await self._json(websocket)
+                await self._json(websocket)
+            await first.send(json.dumps({
+                "op": "account_register", "username": "Previous Session",
+                "password": "test-password-123", "remember": True,
+            }))
+            original = await self._json(first)
+            self.assertTrue(original["remembered"])
+            await second.send(json.dumps({
+                "op": "account_login", "username": "Previous Session",
+                "password": "test-password-123",
+            }))
+            expired = await self._json(first)
+            self.assertEqual(expired["op"], "account_expired")
+            self.assertTrue(expired["token_revoked"])
+            current = await self._json(second)
+            self.assertFalse(current["remembered"])
+            await first.send(json.dumps({"op": "account_resume", "token": original["token"]}))
+            self.assertEqual((await self._json(first))["op"], "account_error")
+            self.assertEqual(self.relay._database.execute(
+                "SELECT COUNT(*) FROM remembered_sessions"
+            ).fetchone()[0], 0)
+
     async def test_account_rate_limit_applies_across_connections(self) -> None:
         async with connect(f"{self.url}/lobby") as owner:
             await self._json(owner)

@@ -50,6 +50,9 @@ const INTERVALO_SINCRONIZAR_PERFIL: float = 2.0
 const INTERVALO_REINTENTO_LOBBY: float = 5.0
 const ENDPOINT_SALAS_PUBLICAS: String = "wss://juego.lecthorium.com/lobby"
 const ENDPOINT_RELAY_PUBLICO: String = "wss://juego.lecthorium.com/sala"
+const DIR_SESIONES_RECORDADAS := "user://sesiones_online"
+const PERMISOS_DIRECTORIO_PRIVADO := FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER | FileAccess.UNIX_EXECUTE_OWNER
+const PERMISOS_ARCHIVO_PRIVADO := FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER
 
 enum Estado { DESCONECTADO, HOSTEANDO, CONECTANDO, CONECTADO }
 
@@ -66,7 +69,7 @@ var presencias_online: Array = []
 var _listos: Dictionary = {}
 var _esperando_listos: bool = false
 var _tiempo_espera_listos: float = 0.0
-const TIEMPO_MAX_ESPERA_LISTOS := 90.0
+const TIEMPO_MAX_ESPERA_LISTOS := 300.0
 var partida_en_curso: bool = false
 
 var _servidor: TCPServer = null
@@ -111,12 +114,18 @@ var _relay_room_id: String = ""
 var _nombre_sala_publica: String = ""
 var cuenta_id: String = ""
 var cuenta_nombre: String = ""
+var cuenta_recordada := false
 var _cuenta_token: String = ""
 var _cuenta_autenticada: bool = false
 var _cuenta_reanudacion_enviada: bool = false
 var _cuenta_solicitud_pendiente: bool = false
 var _cuenta_tiempo_espera: float = 0.0
 var _perfil_vinculado_cuenta: String = ""
+var _cuenta_endpoint: String = ""
+var _cuenta_recordar_solicitado := false
+var _cierre_cuenta_pendiente := false
+var _cierre_cuenta_tiempo := 0.0
+var _cierre_error_local := false
 var _lobby_url: String = ""
 var _replay_solicitud_pendiente := false
 var _replay_tiempo_espera := 0.0
@@ -136,6 +145,11 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
+	if _cierre_cuenta_pendiente:
+		_cierre_cuenta_tiempo -= delta
+		if _cierre_cuenta_tiempo <= 0.0:
+			_cierre_cuenta_pendiente = false
+			cuenta_cambiada.emit("", "El servidor no confirmó el cierre de sesión.")
 	if _replay_solicitud_pendiente:
 		_replay_tiempo_espera -= delta
 		if _replay_tiempo_espera <= 0.0:
@@ -298,21 +312,114 @@ func solicitar_salones_publicos(direccion_directorio: String = ENDPOINT_SALAS_PU
 		return
 	_lobby_refresh_enviado = false
 	error_lobby = ""
+	if _cuenta_token.is_empty() and not id_perfil_local.is_empty():
+		_restaurar_sesion_recordada(id_perfil_local, direccion_directorio)
 
-func iniciar_sesion_cuenta(nombre: String, clave: String, registrar: bool = false) -> bool:
-	if not cuenta_id.is_empty() or _cuenta_solicitud_pendiente:
+
+static func _endpoint_cuenta_seguro(endpoint: String) -> bool:
+	if endpoint.begins_with("wss://"):
+		return true
+	var autoridad := endpoint.trim_prefix("ws://").get_slice("/", 0)
+	for host_local in ["127.0.0.1:", "localhost:", "[::1]:"]:
+		if endpoint.begins_with("ws://") and autoridad.begins_with(host_local):
+			var puerto := autoridad.trim_prefix(host_local)
+			return puerto.is_valid_int() and int(puerto) > 0 and int(puerto) <= 65535
+	return false
+
+
+static func _ruta_sesion_recordada(perfil: String, endpoint: String) -> String:
+	return "%s/%s.json" % [DIR_SESIONES_RECORDADAS, (endpoint + "|" + perfil).sha256_text()]
+
+
+func _guardar_sesion_recordada() -> bool:
+	if OS.get_name() != "Linux" or _perfil_vinculado_cuenta.is_empty() or not _endpoint_cuenta_seguro(_cuenta_endpoint):
+		return false
+	var directorio := ProjectSettings.globalize_path(DIR_SESIONES_RECORDADAS)
+	if DirAccess.make_dir_recursive_absolute(directorio) != OK \
+	or FileAccess.set_unix_permissions(directorio, PERMISOS_DIRECTORIO_PRIVADO) != OK:
+		push_error("No se pudo proteger el directorio de sesiones.")
+		return false
+	var ruta := ProjectSettings.globalize_path(_ruta_sesion_recordada(_perfil_vinculado_cuenta, _cuenta_endpoint))
+	var archivo := FileAccess.open(ruta, FileAccess.WRITE)
+	if archivo == null:
+		push_error("No se pudo abrir el archivo de sesión para escritura.")
+		return false
+	if FileAccess.set_unix_permissions(ruta, PERMISOS_ARCHIVO_PRIVADO) != OK:
+		archivo.close()
+		if DirAccess.remove_absolute(ruta) != OK:
+			push_error("No se pudo borrar el archivo de sesión sin proteger.")
+		push_error("No se pudieron restringir los permisos del archivo de sesión.")
+		return false
+	archivo.store_string(JSON.stringify({
+		"perfil": _perfil_vinculado_cuenta,
+		"endpoint": _cuenta_endpoint,
+		"id": cuenta_id,
+		"nombre": cuenta_nombre,
+		"token": _cuenta_token
+	}))
+	archivo.flush()
+	var error := archivo.get_error()
+	archivo.close()
+	if error != OK:
+		if DirAccess.remove_absolute(ruta) != OK:
+			push_error("No se pudo borrar el archivo de sesión incompleto.")
+		push_error("No se pudo guardar la sesión (error %d)." % error)
+		return false
+	return true
+
+
+func _restaurar_sesion_recordada(perfil: String, endpoint: String) -> void:
+	if OS.get_name() != "Linux" or not _endpoint_cuenta_seguro(endpoint):
+		return
+	var ruta := ProjectSettings.globalize_path(_ruta_sesion_recordada(perfil, endpoint))
+	if not FileAccess.file_exists(ruta):
+		return
+	var directorio := ProjectSettings.globalize_path(DIR_SESIONES_RECORDADAS)
+	if FileAccess.get_unix_permissions(directorio) != PERMISOS_DIRECTORIO_PRIVADO \
+	or FileAccess.get_unix_permissions(ruta) != PERMISOS_ARCHIVO_PRIVADO:
+		cuenta_cambiada.emit("", "Los permisos de la sesión guardada no son privados; inicia sesión nuevamente.")
+		return
+	var archivo := FileAccess.open(ruta, FileAccess.READ)
+	if archivo == null or archivo.get_length() > 4096:
+		cuenta_cambiada.emit("", "No se pudo leer la sesión guardada; inicia sesión nuevamente.")
+		return
+	var datos: Variant = JSON.parse_string(archivo.get_as_text())
+	archivo.close()
+	if typeof(datos) != TYPE_DICTIONARY or datos.get("perfil") != perfil or datos.get("endpoint") != endpoint \
+	or typeof(datos.get("token")) != TYPE_STRING or str(datos["token"]).length() != 43 \
+	or typeof(datos.get("nombre")) != TYPE_STRING or str(datos["nombre"]).is_empty():
+		cuenta_cambiada.emit("", "La sesión guardada no es válida; inicia sesión nuevamente.")
+		return
+	cuenta_nombre = datos["nombre"]
+	_cuenta_token = datos["token"]
+	_cuenta_endpoint = endpoint
+	_perfil_vinculado_cuenta = perfil
+	cuenta_recordada = true
+	cuenta_cambiada.emit(cuenta_nombre, "Reanudando sesión guardada...")
+
+
+func _borrar_sesion_recordada(perfil: String, endpoint: String) -> bool:
+	if OS.get_name() != "Linux" or perfil.is_empty() or endpoint.is_empty():
+		return true
+	var ruta := ProjectSettings.globalize_path(_ruta_sesion_recordada(perfil, endpoint))
+	if not FileAccess.file_exists(ruta):
+		return true
+	var error := DirAccess.remove_absolute(ruta)
+	if error != OK:
+		push_error("No se pudo borrar la sesión guardada (error %d)." % error)
+		return false
+	return true
+
+
+func iniciar_sesion_cuenta(nombre: String, clave: String, registrar: bool = false, recordar: bool = false) -> bool:
+	if not cuenta_id.is_empty() or not _cuenta_token.is_empty() or _cuenta_solicitud_pendiente or _cierre_cuenta_pendiente:
 		cuenta_cambiada.emit(cuenta_nombre, "Cierra la sesión actual o espera a que termine la solicitud.")
 		return false
-	var url_segura := _lobby_url.begins_with("wss://")
-	var autoridad := _lobby_url.trim_prefix("ws://").get_slice("/", 0)
-	var puerto := ""
-	for host_local in ["127.0.0.1:", "localhost:", "[::1]:"]:
-		if _lobby_url.begins_with("ws://") and autoridad.begins_with(host_local):
-			puerto = autoridad.trim_prefix(host_local)
-			break
-	var local := puerto.is_valid_int() and int(puerto) > 0 and int(puerto) <= 65535
-	if not url_segura and not local:
+	if not _endpoint_cuenta_seguro(_lobby_url):
 		cuenta_cambiada.emit(cuenta_nombre, "Las contraseñas solo se envían mediante WSS o al servidor local.")
+		return false
+	if recordar and OS.get_name() != "Linux":
+		cuenta_cambiada.emit(cuenta_nombre, "Recordar sesión solo está disponible en Linux.")
 		return false
 	if _lobby_ws == null or _lobby_ws.get_ready_state() != WebSocketPeer.STATE_OPEN:
 		cuenta_cambiada.emit(cuenta_nombre, "El servidor aún no está conectado. Inténtalo nuevamente.")
@@ -323,27 +430,51 @@ func iniciar_sesion_cuenta(nombre: String, clave: String, registrar: bool = fals
 	var error := _lobby_ws.send_text(JSON.stringify({
 		"op": "account_register" if registrar else "account_login",
 		"username": nombre.strip_edges(),
-		"password": clave
+		"password": clave,
+		"remember": recordar
 	}))
 	if error != OK:
 		cuenta_cambiada.emit(cuenta_nombre, "No se pudo enviar la solicitud de cuenta (error %d)." % error)
 		return false
 	_cuenta_solicitud_pendiente = true
+	_cuenta_recordar_solicitado = recordar
+	_cuenta_endpoint = _lobby_url
+	_perfil_vinculado_cuenta = id_perfil_local
 	_cuenta_tiempo_espera = 15.0
 	cuenta_cambiada.emit(cuenta_nombre, "Comprobando cuenta…")
 	return true
 
 
 func cerrar_sesion_cuenta() -> void:
-	if _lobby_ws != null and _lobby_ws.get_ready_state() == WebSocketPeer.STATE_OPEN and _cuenta_autenticada:
+	var borrada := _borrar_sesion_recordada(_perfil_vinculado_cuenta, _cuenta_endpoint)
+	var socket_abierto := _lobby_ws != null and _lobby_ws.get_ready_state() == WebSocketPeer.STATE_OPEN
+	if socket_abierto and not _cuenta_autenticada and not _cuenta_reanudacion_enviada \
+	and not _cuenta_token.is_empty() and _lobby_url == _cuenta_endpoint and _endpoint_cuenta_seguro(_lobby_url):
+		var error_reanudar := _lobby_ws.send_text(JSON.stringify({"op": "account_resume", "token": _cuenta_token}))
+		if error_reanudar != OK:
+			_limpiar_cuenta()
+			cuenta_cambiada.emit("", "No se pudo revocar la sesión en el servidor (error %d).%s" % [error_reanudar, "" if borrada else " No se pudo borrar el archivo local."])
+			return
+		_cuenta_reanudacion_enviada = true
+	var puede_revocar := socket_abierto \
+	and (_cuenta_autenticada or _cuenta_reanudacion_enviada or _cuenta_solicitud_pendiente)
+	if puede_revocar:
 		var error := _lobby_ws.send_text(JSON.stringify({"op": "account_logout"}))
 		if error != OK:
 			_lobby_ws.close()
 			_limpiar_cuenta()
-			cuenta_cambiada.emit("", "Se cerró la conexión porque no se pudo enviar la salida (error %d)." % error)
+			cuenta_cambiada.emit("", "No se pudo revocar la sesión en el servidor (error %d).%s" % [error, "" if borrada else " No se pudo borrar el archivo local."])
 			return
+		_cierre_cuenta_pendiente = true
+		_cierre_cuenta_tiempo = 15.0
+		_cierre_error_local = not borrada
 	_limpiar_cuenta()
-	cuenta_cambiada.emit("", "Sesión cerrada.")
+	if not borrada:
+		cuenta_cambiada.emit("", "No se pudo borrar la sesión guardada en este dispositivo.")
+	elif not puede_revocar:
+		cuenta_cambiada.emit("", "Sesión cerrada en este dispositivo; no se pudo revocar en el servidor sin conexión.")
+	else:
+		cuenta_cambiada.emit("", "Cerrando sesión...")
 
 
 func _limpiar_cuenta() -> void:
@@ -362,6 +493,9 @@ func _limpiar_cuenta() -> void:
 	_cuenta_tiempo_espera = 0.0
 	_cuenta_reanudacion_enviada = false
 	_perfil_vinculado_cuenta = ""
+	_cuenta_endpoint = ""
+	_cuenta_recordar_solicitado = false
+	cuenta_recordada = false
 	_perfil_online_pendiente = false
 	_presencia_pendiente = false
 
@@ -1329,6 +1463,9 @@ func _poll_lobby() -> void:
 	var ws_state := _lobby_ws.get_ready_state()
 	if ws_state == WebSocketPeer.STATE_CLOSED:
 		error_lobby = "Se perdió la conexión con el directorio de salas."
+		if _cierre_cuenta_pendiente:
+			_cierre_cuenta_pendiente = false
+			cuenta_cambiada.emit("", "Se perdió la conexión antes de confirmar el cierre de sesión.")
 		_lobby_ws = null
 		_lobby_refresh_enviado = false
 		_cuenta_autenticada = false
@@ -1363,6 +1500,10 @@ func _poll_lobby() -> void:
 		_lobby_refresh_enviado = true
 		_lobby_ws.send_text(JSON.stringify({"op": "refresh"}))
 	if not _cuenta_token.is_empty() and not _cuenta_autenticada and not _cuenta_reanudacion_enviada:
+		if _lobby_url != _cuenta_endpoint or not _endpoint_cuenta_seguro(_lobby_url):
+			_limpiar_cuenta()
+			cuenta_cambiada.emit("", "No se puede reanudar la sesión en otro servidor o por una conexión insegura.")
+			return
 		var error_sesion := _lobby_ws.send_text(JSON.stringify({"op": "account_resume", "token": _cuenta_token}))
 		if error_sesion != OK:
 			error_lobby = "No se pudo reanudar la sesión (error %d)." % error_sesion
@@ -1436,24 +1577,56 @@ func _poll_lobby() -> void:
 				_replay_solicitud_pendiente = false
 				error_replay.emit(str(mensaje.get("reason", "No se pudo procesar la replay.")))
 			"account_authenticated":
+				if _cierre_cuenta_pendiente:
+					continue
+				var recordar_solicitado := _cuenta_recordar_solicitado
+				var era_recordada := cuenta_recordada
 				cuenta_id = str(mensaje.get("account_id", ""))
 				cuenta_nombre = str(mensaje.get("username", ""))
 				_cuenta_token = str(mensaje.get("token", ""))
 				_cuenta_autenticada = not cuenta_id.is_empty() and not _cuenta_token.is_empty()
 				_cuenta_solicitud_pendiente = false
+				_cuenta_reanudacion_enviada = false
+				_cuenta_recordar_solicitado = false
 				_cuenta_tiempo_espera = 0.0
 				_perfil_vinculado_cuenta = id_perfil_local
 				_perfil_online_pendiente = _cuenta_autenticada
 				_presencia_pendiente = _cuenta_autenticada and _presencia_habilitada
-				cuenta_cambiada.emit(cuenta_nombre, "Sesión iniciada." if _cuenta_autenticada else "Respuesta de cuenta inválida.")
+				var aviso := "Sesión iniciada." if _cuenta_autenticada else "Respuesta de cuenta inválida."
+				if _cuenta_autenticada and (recordar_solicitado or era_recordada):
+					if mensaje.get("remembered", false) != true:
+						if not _borrar_sesion_recordada(_perfil_vinculado_cuenta, _cuenta_endpoint):
+							aviso = "El servidor no recordó la sesión y no se pudo borrar el archivo local."
+						else:
+							aviso = "El servidor no pudo recordar la sesión; comprueba que esté actualizado."
+						cuenta_recordada = false
+					elif recordar_solicitado:
+						cuenta_recordada = _guardar_sesion_recordada()
+						aviso = "Sesión recordada en este dispositivo." if cuenta_recordada else "Sesión iniciada, pero no se pudo guardar de forma privada."
+				cuenta_cambiada.emit(cuenta_nombre, aviso)
 			"account_error":
+				if _cierre_cuenta_pendiente:
+					continue
 				var razon := str(mensaje.get("reason", "No se pudo iniciar sesión."))
 				if not _cuenta_autenticada and _cuenta_reanudacion_enviada:
+					if not _borrar_sesion_recordada(_perfil_vinculado_cuenta, _cuenta_endpoint):
+						razon += " No se pudo borrar la sesión guardada."
+					_limpiar_cuenta()
+				elif _cuenta_solicitud_pendiente:
 					_limpiar_cuenta()
 				_cuenta_solicitud_pendiente = false
 				cuenta_cambiada.emit(cuenta_nombre, razon)
+			"account_logged_out":
+				if _cierre_cuenta_pendiente:
+					_cierre_cuenta_pendiente = false
+					cuenta_cambiada.emit("", "El servidor cerró la sesión, pero no se pudo borrar el archivo local." if _cierre_error_local else "Sesión cerrada.")
 			"account_expired":
+				if _cierre_cuenta_pendiente:
+					continue
 				var razon := str(mensaje.get("reason", "La sesión ha vencido."))
+				if mensaje.get("token_revoked", true) != false \
+				and not _borrar_sesion_recordada(_perfil_vinculado_cuenta, _cuenta_endpoint):
+					razon += " No se pudo borrar la sesión guardada."
 				_limpiar_cuenta()
 				cuenta_cambiada.emit("", razon)
 			"lobby_error":

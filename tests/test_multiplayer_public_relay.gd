@@ -1,12 +1,17 @@
 extends SceneTree
 
 const NetScript = preload("res://net_manager.gd")
-var RELAY_URL := OS.get_environment("BEATPULSE_TEST_RELAY_URL") if OS.has_environment("BEATPULSE_TEST_RELAY_URL") else "ws://127.0.0.1:27016"
+const Replay = preload("res://replay_beatpulse.gd")
+var RELAY_URL := OS.get_environment("BEATPULSE_TEST_RELAY_URL")
 
 func _initialize():
 	call_deferred("_run")
 
 func _run():
+	if RELAY_URL.is_empty():
+		push_error("Define BEATPULSE_TEST_RELAY_URL con un relay de prueba aislado.")
+		quit(1)
+		return
 	var host = NetScript.new()
 	var client = NetScript.new()
 	root.add_child(host)
@@ -139,6 +144,12 @@ func _run():
 		push_error("El cliente no pudo consultar el ranking global vacío")
 		quit(1)
 		return
+	var replay := Replay.codificar({
+		"format": 1, "map_sha256": clave_global, "map_md5": "b".repeat(32),
+		"player": nombre_cuenta, "frames": [[0, 256, 192, 0], [1000, 50, 60, 4]],
+		"counts": [10, 0, 0, 0, 0, 0], "score": 3400, "combo": 8,
+		"perfect": true, "mods": []
+	})
 	client.enviar_puntaje_global(
 		clave_global,
 		id_global,
@@ -146,7 +157,9 @@ func _run():
 		3400,
 		0.98,
 		8,
-		RELAY_URL + "/lobby"
+		RELAY_URL + "/lobby",
+		[],
+		replay
 	)
 	for _i in range(120):
 		await process_frame

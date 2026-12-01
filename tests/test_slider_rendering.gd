@@ -439,6 +439,8 @@ func _ejecutar():
 	if (
 		frame_rojo.save_png(carpeta_skin.path_join("sliderb0.png")) != OK
 		or frame_verde.save_png(carpeta_skin.path_join("sliderb1.png")) != OK
+		or frame_rojo.save_png(carpeta_skin.path_join("followpoint-0.png")) != OK
+		or frame_verde.save_png(carpeta_skin.path_join("followpoint-1.png")) != OK
 		or imagen_tick.save_png(carpeta_skin.path_join("sliderscorepoint.png")) != OK
 	):
 		push_error("No se pudieron crear las texturas de prueba")
@@ -452,7 +454,7 @@ func _ejecutar():
 	archivo_ini.store_string("[General]\nAllowSliderBallTint: 1\n")
 	archivo_ini.close()
 	skin_manager_prueba.cargar_skin(nombre_skin)
-	if skin_manager_prueba.frames_sliderb.size() != 2 or not skin_manager_prueba.skin_slider_ball_tint:
+	if skin_manager_prueba.frames_sliderb.size() != 2 or skin_manager_prueba.frames_followpoint.size() != 2 or not skin_manager_prueba.skin_slider_ball_tint:
 		push_error("La skin debe cargar los fotogramas numerados y el tinte de la bola")
 		quit(1)
 		return
@@ -499,11 +501,11 @@ func _ejecutar():
 		viewport_tick.queue_free()
 		await process_frame
 	skin_manager_prueba.cargar_skin("Default")
-	if not skin_manager_prueba.frames_sliderb.is_empty() or skin_manager_prueba.skin_slider_ball_tint:
+	if not skin_manager_prueba.frames_sliderb.is_empty() or not skin_manager_prueba.frames_followpoint.is_empty() or skin_manager_prueba.skin_slider_ball_tint:
 		push_error("Al cambiar de skin no deben quedar la animación ni el tinte anteriores")
 		quit(1)
 		return
-	for archivo in ["sliderb0.png", "sliderb1.png", "sliderscorepoint.png", "skin.ini"]:
+	for archivo in ["sliderb0.png", "sliderb1.png", "followpoint-0.png", "followpoint-1.png", "sliderscorepoint.png", "skin.ini"]:
 		DirAccess.remove_absolute(carpeta_skin.path_join(archivo))
 	DirAccess.remove_absolute(carpeta_skin)
 

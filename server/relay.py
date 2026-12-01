@@ -160,6 +160,15 @@ class RoomRelay:
         )
         self._database.execute(
             """
+            CREATE TABLE IF NOT EXISTS remembered_sessions (
+                token_hash BLOB PRIMARY KEY,
+                account_id TEXT NOT NULL UNIQUE,
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
+        self._database.execute(
+            """
             INSERT OR IGNORE INTO profiles(profile_id, player_name, photo, updated_at)
             SELECT l.player_id, l.player_name, l.photo, l.updated_at
             FROM leaderboard AS l
@@ -327,17 +336,29 @@ class RoomRelay:
         for token_hash, session in list(self.sessions.items()):
             if session[0] == account_id or session[1] <= now:
                 self.sessions.pop(token_hash, None)
+        self._database.execute("DELETE FROM remembered_sessions WHERE account_id = ?", (account_id,))
         if len(self.sessions) >= MAX_AUTH_SESSIONS:
             oldest = min(self.sessions, key=lambda token: self.sessions[token][1])
             self.sessions.pop(oldest)
         token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(token.encode("ascii")).digest()
+        remembered = (
+            command.get("remember") is True
+            and self._database.execute("SELECT COUNT(*) FROM remembered_sessions").fetchone()[0] < MAX_AUTH_SESSIONS
+        )
+        if remembered:
+            self._database.execute(
+                "INSERT INTO remembered_sessions(token_hash, account_id, created_at) VALUES (?, ?, ?)",
+                (token_hash, account_id, int(time.time())),
+            )
+        self._database.commit()
         self.sessions[token_hash] = (
-            account_id, now + ACCOUNT_SESSION_SECONDS
+            account_id, float("inf") if remembered else now + ACCOUNT_SESSION_SECONDS
         )
         await self._bind_session(websocket, account_id, token_hash)
         await self._send_control(
-            websocket, "account_authenticated", account_id=account_id, username=name, token=token
+            websocket, "account_authenticated", account_id=account_id, username=name,
+            token=token, remembered=remembered
         )
 
     async def _resume_session(self, websocket: ServerConnection, command: dict) -> None:
@@ -347,6 +368,11 @@ class RoomRelay:
             return
         token_hash = hashlib.sha256(token.encode("ascii")).digest()
         session = self.sessions.get(token_hash)
+        remembered = self._database.execute(
+            "SELECT account_id FROM remembered_sessions WHERE token_hash = ?", (token_hash,)
+        ).fetchone()
+        if session is None and remembered is not None:
+            session = (remembered[0], float("inf"))
         if session is None or session[1] <= time.monotonic():
             await self._send_control(websocket, "account_error", reason="Sesión inválida o vencida.")
             return
@@ -358,7 +384,8 @@ class RoomRelay:
             return
         await self._bind_session(websocket, session[0], token_hash)
         await self._send_control(
-            websocket, "account_authenticated", account_id=session[0], username=row[0], token=token
+            websocket, "account_authenticated", account_id=session[0], username=row[0],
+            token=token, remembered=remembered is not None
         )
 
     async def _bind_session(
@@ -368,11 +395,16 @@ class RoomRelay:
         old = self.auth_sockets.get(websocket)
         if old is not None and old[1] != token_hash:
             self.sessions.pop(old[1], None)
+            self._database.execute("DELETE FROM remembered_sessions WHERE token_hash = ?", (old[1],))
+            self._database.commit()
         for other, binding in list(self.auth_sockets.items()):
             if other is not websocket and binding[0] == account_id:
                 self.auth_sockets.pop(other, None)
                 await self._remove_presence(other)
-                await self._send_control(other, "account_expired", reason="La cuenta se abrió en otra conexión.")
+                await self._send_control(
+                    other, "account_expired", reason="La cuenta se abrió en otra conexión.",
+                    token_revoked=binding[1] != token_hash,
+                )
         self.auth_sockets[websocket] = (account_id, token_hash)
 
     async def _logout(self, websocket: ServerConnection) -> None:
@@ -381,6 +413,8 @@ class RoomRelay:
             for token_hash, session in list(self.sessions.items()):
                 if session[0] == binding[0]:
                     self.sessions.pop(token_hash, None)
+            self._database.execute("DELETE FROM remembered_sessions WHERE account_id = ?", (binding[0],))
+            self._database.commit()
         await self._remove_presence(websocket)
         await self._send_control(websocket, "account_logged_out")
 
@@ -389,6 +423,12 @@ class RoomRelay:
     ) -> Optional[tuple[str, str]]:
         binding = self.auth_sockets.get(websocket)
         session = None if binding is None else self.sessions.get(binding[1])
+        if binding is not None and session is None:
+            remembered = self._database.execute(
+                "SELECT account_id FROM remembered_sessions WHERE token_hash = ?", (binding[1],)
+            ).fetchone()
+            if remembered is not None:
+                session = (remembered[0], float("inf"))
         account_id = None if session is None or session[1] <= time.monotonic() else binding[0]
         row = None if account_id is None else self._database.execute(
             "SELECT username FROM accounts WHERE account_id = ?", (account_id,)

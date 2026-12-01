@@ -9,6 +9,7 @@ class VideoPlayerStub:
 	var stream_position: float = 12.0
 	var stop_calls: int = 0
 	var play_calls: int = 0
+	var paused: bool = false
 	var position: Vector2
 	var size: Vector2
 	var stretch_mode: int = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
@@ -75,6 +76,10 @@ Video,0,"video.mp4",0,0
 		push_error("El video Android no se reinició desde el inicio al entrar a gameplay")
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(route))
 		game.queue_free()
+		quit(1)
+		return
+	if not player.paused:
+		push_error("El video debe esperar al inicio de la música")
 		quit(1)
 		return
 

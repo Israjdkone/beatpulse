@@ -54,6 +54,7 @@ var skin_cursor_rotar: bool = true
 var skin_cursor_expandir: bool = true
 var skin_cursor_centrado: bool = true
 var skin_slider_ball_tint: bool = false
+var skin_animation_framerate: float = 60.0
 var hitcircle_prefix: String = "default"
 var hitcircle_overlap: int = -2
 
@@ -73,6 +74,7 @@ var color_song_select_inactive_text: Color = Color(0.72, 0.79, 0.9)
 # Cada entrada en texturas es {"tex": ImageTexture, "hd": bool} o null
 var texturas: Dictionary = {}
 var frames_sliderb: Array[Texture2D] = []
+var frames_followpoint: Array[Dictionary] = []
 var digitos_combo: Array = [] # Array de 10 entradas {"tex": ImageTexture, "hd": bool} o null
 var hitsound_normal: AudioStream = null
 var sonido_combo_roto: AudioStream = null
@@ -417,6 +419,7 @@ func _reiniciar_valores_default():
 	skin_cursor_expandir = true
 	skin_cursor_centrado = true
 	skin_slider_ball_tint = false
+	skin_animation_framerate = 60.0
 	hitcircle_prefix = "default"
 	hitcircle_overlap = -2
 	colores_combo = [
@@ -433,6 +436,7 @@ func _reiniciar_valores_default():
 	color_song_select_inactive_text = Color(0.72, 0.79, 0.9)
 	texturas.clear()
 	frames_sliderb.clear()
+	frames_followpoint.clear()
 	digitos_combo.clear()
 	digitos_combo.resize(10)
 	hitsound_normal = null
@@ -540,6 +544,24 @@ func cargar_skin(nombre_skin: String, carga_progresiva: bool = false):
 		if sliderb != null:
 			frames_sliderb.append(sliderb["tex"])
 	texturas["sliderb"] = sliderb
+
+	var followpoint = _cargar_textura_skin(mapa_archivos, "followpoint-0")
+	if followpoint != null:
+		frames_followpoint.append(followpoint)
+		for i in range(1, mapa_archivos.size()):
+			if carga_progresiva:
+				await get_tree().process_frame
+				if revision_carga != _revision_carga_skin:
+					skin_carga_finalizada.emit(revision_carga)
+					return
+			var frame_followpoint = _cargar_textura_skin(mapa_archivos, "followpoint-%d" % i)
+			if frame_followpoint == null:
+				break
+			frames_followpoint.append(frame_followpoint)
+	else:
+		followpoint = _cargar_textura_skin(mapa_archivos, "followpoint")
+		if followpoint != null:
+			frames_followpoint.append(followpoint)
 	
 	for d in range(10):
 		if carga_progresiva:
@@ -657,6 +679,8 @@ func _parsear_skin_ini(ruta_ini: String):
 				skin_cursor_centrado = int(valor) != 0
 			elif clave == "allowsliderballtint":
 				skin_slider_ball_tint = int(valor) != 0
+			elif clave == "animationframerate" and float(valor) > 0.0:
+				skin_animation_framerate = float(valor)
 		elif seccion == "[colours]":
 			if clave.begins_with("combo") and clave.substr(5).is_valid_int():
 				var col = _parsear_color_rgb(valor)

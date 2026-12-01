@@ -63,6 +63,12 @@ var _auto_artista: String = ""
 var _auto_nombre_mapa: String = ""
 var _auto_titulo: String = ""
 var _auto_activo: bool = false
+var _auto_hash_esperado: String = ""
+var _auto_ruta_temporal: String = ""
+var _auto_candidatos: Array[int] = []
+var _auto_ids_intentados: Array[int] = []
+var _auto_busqueda_realizada: bool = false
+var _auto_hash_distinto: bool = false
 
 var trabajadores_img: Array = [] # Array de {"http": HTTPRequest, "ocupado": bool, "url": String, "rect": TextureRect}
 var cola_portadas: Array = [] # Array de {"url": String, "rect": TextureRect}
@@ -308,6 +314,14 @@ func _continuar_busqueda_alternativa(result: int, code: int):
 	else:
 		lbl_estado.text = "Falló osu.direct y NeriNyan (HTTP %d, res %d). Revisa conexión, DNS o certificados." % [code, result]
 
+static func _estado_video(resultado: Dictionary) -> int:
+	var video: Variant = resultado.get("video")
+	if typeof(video) == TYPE_BOOL:
+		return 1 if video else 0
+	if typeof(video) in [TYPE_INT, TYPE_FLOAT] and video in [0, 1]:
+		return int(video)
+	return -1
+
 func _renderizar_resultados():
 	cola_portadas.clear()
 	for h in lista_resultados.get_children():
@@ -406,6 +420,22 @@ func _renderizar_resultados():
 		lbl_meta.add_theme_font_size_override("font_size", 13)
 		lbl_meta.clip_text = true
 		col_info.add_child(lbl_meta)
+
+		var indicador_video := Label.new()
+		indicador_video.name = "IndicadorVideo"
+		match _estado_video(s):
+			1:
+				indicador_video.text = "Con vídeo"
+				indicador_video.modulate = Color(0.55, 0.9, 0.72)
+			0:
+				indicador_video.text = "Sin vídeo"
+				indicador_video.modulate = Color(0.75, 0.78, 0.84)
+			_:
+				indicador_video.text = "Vídeo desconocido"
+				indicador_video.modulate = Color(0.9, 0.8, 0.6)
+		indicador_video.tooltip_text = "Información del catálogo; el contenido puede variar según el espejo de descarga."
+		indicador_video.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		fila.add_child(indicador_video)
 		
 		var btn_dl = Button.new()
 		btn_dl.text = "Descargar"
@@ -535,9 +565,12 @@ func _on_descarga_completada(result: int, code: int, _headers: PackedStringArray
 
 ## Busca el beatmapset en osu.direct por artista/titulo y lo descarga.
 ## Emite descarga_automatica_terminada(exito, ruta_osz, mensaje).
-func descargar_automatico(artista: String, titulo: String, version: String = "") -> void:
+func descargar_automatico(
+	artista: String, titulo: String, _version: String = "",
+	set_id: int = 0, hash_esperado: String = ""
+) -> void:
 	if _auto_activo:
-		return
+		cancelar_descarga_automatica()
 	_auto_activo = true
 	_auto_artista = artista
 	_auto_nombre_mapa = titulo
@@ -546,15 +579,32 @@ func descargar_automatico(artista: String, titulo: String, version: String = "")
 	_auto_ruta = ""
 	_auto_mirror = 0
 	_auto_busqueda_alternativa = false
+	_auto_busqueda_realizada = false
+	_auto_hash_distinto = false
+	_auto_hash_esperado = hash_esperado.to_lower()
+	_auto_candidatos.clear()
+	_auto_ids_intentados.clear()
+	_auto_ruta_temporal = ""
 	if _auto_http == null:
 		_auto_http = HTTPRequest.new()
+		_auto_http.use_threads = not OS.has_feature("web")
 		_auto_http.timeout = 20.0
 		add_child(_auto_http)
-	if not _auto_http.request_completed.is_connected(_on_auto_busqueda):
-		_auto_http.request_completed.connect(_on_auto_busqueda)
-	_solicitar_busqueda_automatica(artista, titulo)
+	if set_id > 0:
+		_auto_set_id = set_id
+		_auto_ids_intentados.append(set_id)
+		_intentar_auto_descarga()
+	else:
+		_solicitar_busqueda_automatica(artista, titulo)
 
 func _solicitar_busqueda_automatica(artista: String, titulo: String):
+	_auto_busqueda_realizada = true
+	_auto_http.download_file = ""
+	_auto_http.timeout = 15.0
+	if _auto_http.request_completed.is_connected(_on_auto_descarga):
+		_auto_http.request_completed.disconnect(_on_auto_descarga)
+	if not _auto_http.request_completed.is_connected(_on_auto_busqueda):
+		_auto_http.request_completed.connect(_on_auto_busqueda)
 	var q := ("%s %s" % [artista, titulo]).strip_edges()
 	if q == "":
 		q = titulo
@@ -593,59 +643,76 @@ func _on_auto_busqueda(result: int, code: int, _h: PackedStringArray, body: Pack
 			_terminar_auto(false, "No se encontró el mapa en osu.direct ni en NeriNyan")
 		return
 	
-	var mejor_id := 0
-	var mejor_punt := -1
+	var candidatos: Array[Dictionary] = []
 	for item in lista:
 		if typeof(item) != TYPE_DICTIONARY:
 			continue
 		var sid := int(item.get("id", item.get("set_id", 0)))
-		if sid <= 0:
+		if sid <= 0 or _auto_ids_intentados.has(sid):
 			continue
 		var t := str(item.get("title", "")).to_lower()
 		var a := str(item.get("artist", "")).to_lower()
 		var punt := 0
-		if t == _auto_titulo.get_slice(" - ", 1).to_lower():
+		if t == _auto_nombre_mapa.to_lower():
 			punt += 3
 		elif t != "" and _auto_titulo.to_lower().contains(t):
 			punt += 1
 		if a != "" and _auto_titulo.to_lower().contains(a):
 			punt += 2
-		if punt > mejor_punt:
-			mejor_punt = punt
-			mejor_id = sid
+		if punt > 0:
+			candidatos.append({"id": sid, "puntos": punt})
 	
-	if mejor_id <= 0:
+	if candidatos.is_empty():
 		if not _intentar_busqueda_automatica_alternativa(_auto_artista, _auto_nombre_mapa):
 			_terminar_auto(false, "No se encontró el mapa en osu.direct ni en NeriNyan")
 		return
 	
-	_auto_set_id = mejor_id
-	_auto_mirror = 0
-	_intentar_auto_descarga()
+	candidatos.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["puntos"]) > int(b["puntos"]))
+	_auto_candidatos.clear()
+	for candidato in candidatos:
+		var id := int(candidato["id"])
+		if not _auto_candidatos.has(id):
+			_auto_candidatos.append(id)
+		if _auto_candidatos.size() >= 4:
+			break
+	_intentar_siguiente_mapa_automatico()
+
+
+func _intentar_siguiente_mapa_automatico() -> void:
+	if not _auto_candidatos.is_empty():
+		_auto_set_id = _auto_candidatos.pop_front()
+		_auto_ids_intentados.append(_auto_set_id)
+		_auto_mirror = 0
+		_intentar_auto_descarga()
+	elif not _auto_busqueda_realizada:
+		_solicitar_busqueda_automatica(_auto_artista, _auto_nombre_mapa)
+	elif not _auto_busqueda_alternativa:
+		_intentar_busqueda_automatica_alternativa(_auto_artista, _auto_nombre_mapa)
+	else:
+		var mensaje := "Los mapas encontrados no coinciden con la dificultad del anfitrión." if _auto_hash_distinto else "No se pudo descargar el mapa en ningún espejo."
+		_terminar_auto(false, mensaje)
 
 
 func _intentar_auto_descarga() -> void:
 	if _auto_mirror >= MIRRORS_DESCARGA.size():
-		_terminar_auto(false, "No se pudo descargar el mapa en ningún espejo")
+		_intentar_siguiente_mapa_automatico()
 		return
 	var directorio_mapas := BeatpulseStorage.directorio_mapas_importacion()
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(directorio_mapas))
-	var limpio := _auto_titulo.validate_filename()
-	if limpio == "":
-		limpio = str(_auto_set_id)
-	_auto_ruta = "%s/%d %s.osz" % [directorio_mapas, _auto_set_id, limpio]
-	if FileAccess.file_exists(_auto_ruta):
-		DirAccess.remove_absolute(_auto_ruta)
+	if _auto_ruta_temporal.is_empty():
+		_auto_ruta_temporal = "%s/.beatpulse-descarga-%d-%d.part" % [
+			directorio_mapas, OS.get_process_id(), Time.get_ticks_usec()
+		]
 	
 	if _auto_http == null:
 		_auto_http = HTTPRequest.new()
 		add_child(_auto_http)
-	_auto_http.timeout = 60.0
+	_auto_http.timeout = 90.0
 	if _auto_http.request_completed.is_connected(_on_auto_busqueda):
 		_auto_http.request_completed.disconnect(_on_auto_busqueda)
 	if not _auto_http.request_completed.is_connected(_on_auto_descarga):
 		_auto_http.request_completed.connect(_on_auto_descarga)
-	_auto_http.download_file = _auto_ruta
+	_auto_http.download_file = _auto_ruta_temporal
 	var url: String = MIRRORS_DESCARGA[_auto_mirror]["url"] % _auto_set_id
 	var err := _auto_http.request(url, HEADERS_DESCARGA)
 	if err != OK:
@@ -656,16 +723,46 @@ func _intentar_auto_descarga() -> void:
 func _on_auto_descarga(result: int, code: int, _h: PackedStringArray, _b: PackedByteArray) -> void:
 	if _auto_http != null:
 		_auto_http.download_file = ""
-	if result == HTTPRequest.RESULT_SUCCESS and code == 200 and FileAccess.file_exists(_auto_ruta):
+	if result == HTTPRequest.RESULT_SUCCESS and code == 200 and FileAccess.file_exists(_auto_ruta_temporal):
 		var zip := ZIPReader.new()
-		if zip.open(_auto_ruta) == OK:
+		if zip.open(_auto_ruta_temporal) == OK:
 			var valido := not zip.get_files().is_empty()
+			if valido and not _auto_hash_esperado.is_empty():
+				valido = false
+				for archivo in zip.get_files():
+					if not archivo.to_lower().ends_with(".osu"):
+						continue
+					var contenido := zip.read_file(archivo)
+					var contexto := HashingContext.new()
+					if not contenido.is_empty() and contexto.start(HashingContext.HASH_SHA256) == OK and contexto.update(contenido) == OK and contexto.finish().hex_encode() == _auto_hash_esperado:
+						valido = true
+						break
+				if not valido:
+					_auto_hash_distinto = true
 			zip.close()
 			if valido:
+				var directorio := BeatpulseStorage.directorio_mapas_importacion()
+				var nombre := _auto_titulo.validate_filename()
+				if nombre.is_empty():
+					nombre = str(_auto_set_id)
+				var sufijo := _auto_hash_esperado.left(12) if not _auto_hash_esperado.is_empty() else str(Time.get_ticks_usec())
+				_auto_ruta = "%s/%d %s [%s].osz" % [directorio, _auto_set_id, nombre, sufijo]
+				var numero := 2
+				while FileAccess.file_exists(_auto_ruta):
+					_auto_ruta = "%s/%d %s [%s] (%d).osz" % [directorio, _auto_set_id, nombre, sufijo, numero]
+					numero += 1
+				var err := DirAccess.rename_absolute(
+					ProjectSettings.globalize_path(_auto_ruta_temporal),
+					ProjectSettings.globalize_path(_auto_ruta)
+				)
+				if err != OK:
+					_terminar_auto(false, "No se pudo guardar el mapa descargado (error %d)." % err)
+					return
+				_auto_ruta_temporal = ""
 				_terminar_auto(true, "Mapa descargado: %s" % _auto_titulo)
 				return
-	if FileAccess.file_exists(_auto_ruta):
-		DirAccess.remove_absolute(_auto_ruta)
+	if FileAccess.file_exists(_auto_ruta_temporal):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_auto_ruta_temporal))
 	_auto_mirror += 1
 	_intentar_auto_descarga()
 
@@ -678,4 +775,21 @@ func _terminar_auto(exito: bool, mensaje: String) -> void:
 			_auto_http.request_completed.disconnect(_on_auto_descarga)
 		if _auto_http.request_completed.is_connected(_on_auto_busqueda):
 			_auto_http.request_completed.disconnect(_on_auto_busqueda)
+	if not _auto_ruta_temporal.is_empty() and FileAccess.file_exists(_auto_ruta_temporal):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_auto_ruta_temporal))
+	_auto_ruta_temporal = ""
 	descarga_automatica_terminada.emit(exito, _auto_ruta if exito else "", mensaje)
+
+
+func cancelar_descarga_automatica() -> void:
+	if _auto_http != null:
+		_auto_http.cancel_request()
+		_auto_http.download_file = ""
+		if _auto_http.request_completed.is_connected(_on_auto_descarga):
+			_auto_http.request_completed.disconnect(_on_auto_descarga)
+		if _auto_http.request_completed.is_connected(_on_auto_busqueda):
+			_auto_http.request_completed.disconnect(_on_auto_busqueda)
+	if not _auto_ruta_temporal.is_empty() and FileAccess.file_exists(_auto_ruta_temporal):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_auto_ruta_temporal))
+	_auto_ruta_temporal = ""
+	_auto_activo = false

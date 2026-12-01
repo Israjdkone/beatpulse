@@ -29,6 +29,7 @@ const TEXTURA_SELECTION_FAIL_DEFAULT: Texture2D = preload("res://assets/judgemen
 const TEXTURA_INDICADOR_GEKI = preload("res://assets/judgements/geki.png")
 const TEXTURA_INDICADOR_KATU = preload("res://assets/judgements/katu.png")
 const AndroidVideoPlayerScript = preload("res://android_video_player.gd")
+const FollowPointsScript = preload("res://follow_points.gd")
 const SHADER_FLASHLIGHT = preload("res://shaders/flashlight.gdshader")
 const MOD_MULTIPLICADORES := {"EZ": 0.5, "HR": 1.06, "NF": 0.5, "SD": 1.0, "DT": 1.12, "HT": 0.3, "FL": 1.12, "PF": 1.0, "NC": 1.12, "RX": 1.0, "AP": 1.0, "SO": 0.9}
 const MOD_NOMBRES := {"EZ": "Easy", "HR": "Hard Rock", "NF": "No Fail", "SD": "Sudden Death", "DT": "Double Time", "HT": "Half Time", "FL": "Flashlight", "PF": "Perfect", "NC": "Nightcore", "RX": "Relax (sin ranking)", "AP": "Autopilot (sin ranking)", "SO": "Spun Out"}
@@ -76,6 +77,10 @@ var lbl_estado_almacenamiento: Label
 var video_es_nativo: bool = false
 var video_es_android: bool = false
 var video_pendiente: Dictionary = {}
+var video_fallido: Dictionary = {}
+var _juego_esperando_video := false
+var _video_espera_audio := false
+var follow_points: FollowPointsScript
 var lbl_estado_video: Label
 
 var combo_actual: int = 0
@@ -402,6 +407,7 @@ var lbl_cuenta_online: Label
 var lbl_estado_cuenta: Label
 var campo_cuenta_nombre: LineEdit
 var campo_cuenta_clave: LineEdit
+var campo_cuenta_recordar: CheckBox
 var lista_perfiles_vbox: VBoxContainer
 var lbl_perfil_menu: Label
 var avatar_perfil_menu: TextureRect
@@ -506,6 +512,9 @@ func _ready():
 		add_child(video_player_android)
 		_configurar_selector_archivos_android()
 	
+	follow_points = FollowPointsScript.new()
+	follow_points.z_index = -1
+	add_child(follow_points)
 	contenedor_notas = Node2D.new()
 	add_child(contenedor_notas)
 	$Label.visible = false
@@ -3824,6 +3833,7 @@ func _on_skin_importada(ruta: String):
 		await _cargar_skin_seleccionada(nombre)
 
 func mostrar_menu_principal():
+	_juego_esperando_video = false
 	panel_menu_principal.visible = true
 	panel_selector.visible = false
 	panel_opciones.visible = false
@@ -3878,6 +3888,7 @@ func _volver_a_sala_mj():
 	_refrescar_panel_multijugador()
 
 func mostrar_opciones():
+	_juego_esperando_video = false
 	_refrescar_selector_skins()
 	_refrescar_selector_resoluciones()
 	_refrescar_selector_fps()
@@ -4044,6 +4055,7 @@ func leer_metadatos_osz(ruta: String):
 			var cambios_bpm: Array[Vector2] = []
 			var nombre_audio = ""
 			var nombre_fondo = ""
+			var beatmapset_id := 0
 			
 			for linea_cruda in texto.split("\n"):
 				var linea = linea_cruda.strip_edges()
@@ -4068,6 +4080,8 @@ func leer_metadatos_osz(ruta: String):
 						creador = linea.split(":", true, 1)[1].strip_edges()
 					elif linea.begins_with("Version:"):
 						version = linea.split(":", true, 1)[1].strip_edges()
+					elif linea.begins_with("BeatmapSetID:"):
+						beatmapset_id = maxi(0, int(linea.split(":", true, 1)[1].strip_edges()))
 				elif seccion == "[Difficulty]":
 					if linea.begins_with("CircleSize:"):
 						cs = float(linea.split(":", true, 1)[1])
@@ -4122,6 +4136,7 @@ func leer_metadatos_osz(ruta: String):
 					"fondo": nombre_fondo,
 					"offset_id": str(hash(identificador_offset)),
 					"version": version,
+					"beatmapset_id": beatmapset_id,
 					"notas": notas,
 					"cs": cs,
 					"ar": ar,
@@ -5159,11 +5174,11 @@ func cargar_fondo_desde_osz(ruta_zip: String, archivo_osu_interno: String):
 			if archivo.get_file().to_lower() == nombre_video.get_file().to_lower():
 				ruta_video_mapa = archivo
 				break
-	var conservar_video_actual := (
-		video_activo
-		and not ruta_video_mapa.is_empty()
-		and video_ruta_zip_actual == ruta_zip
-		and video_archivo_actual == ruta_video_mapa
+	if video_fallido.get("ruta", "") != ruta_zip or video_fallido.get("video", "") != ruta_video_mapa:
+		video_fallido.clear()
+	var conservar_video_actual: bool = not ruta_video_mapa.is_empty() and (
+		(video_activo and video_ruta_zip_actual == ruta_zip and video_archivo_actual == ruta_video_mapa)
+		or (video_pendiente.get("ruta", "") == ruta_zip and video_pendiente.get("video", "") == ruta_video_mapa)
 	)
 	if not conservar_video_actual:
 		detener_video()
@@ -5205,7 +5220,8 @@ func cargar_fondo_desde_osz(ruta_zip: String, archivo_osu_interno: String):
 
 	if not ruta_video_mapa.is_empty():
 		if conservar_video_actual:
-			ajustar_video_a_pantalla()
+			if video_activo:
+				ajustar_video_a_pantalla()
 		else:
 			preparar_video(ruta_zip, ruta_video_mapa)
 	zip.close()
@@ -5215,6 +5231,10 @@ func preparar_video(ruta_zip: String, nombre_video: String):
 		return
 	if video_manager == null:
 		return
+	if video_fallido.get("ruta", "") == ruta_zip and video_fallido.get("video", "") == nombre_video:
+		mostrar_aviso_video("No se pudo preparar el video; se usará la imagen del mapa.")
+		return
+	video_fallido.clear()
 	if video_manager.tiene_cache(ruta_zip, nombre_video):
 		reproducir_video(ruta_zip, nombre_video)
 		return
@@ -5243,10 +5263,25 @@ func _on_video_convertido(ruta_ogv: String, exito: bool):
 	var pend = video_pendiente
 	video_pendiente = {}
 	if not exito:
-		mostrar_aviso_video("No se pudo preparar el video")
+		video_fallido = pend
+		mostrar_aviso_video("No se pudo preparar el video; se usará la imagen del mapa.")
+		if _juego_esperando_video:
+			_juego_esperando_video = false
+			_on_jugar_presionado()
+		return
+	if ruta_ogv != video_manager.ruta_cache(pend["ruta"], pend["video"]):
+		push_error("La conversión de video no corresponde al mapa seleccionado.")
+		_juego_esperando_video = false
+		mostrar_aviso_video("El video preparado no corresponde al mapa seleccionado.")
+		return
+	if jugando:
+		mostrar_aviso_video("Video preparado para la próxima partida.")
 		return
 	ocultar_aviso_video()
 	reproducir_video(pend["ruta"], pend["video"])
+	if _juego_esperando_video:
+		_juego_esperando_video = false
+		_on_jugar_presionado()
 
 func reproducir_video(ruta_zip: String, nombre_video: String):
 	if video_player == null or video_manager == null:
@@ -5309,6 +5344,11 @@ func reproducir_video(ruta_zip: String, nombre_video: String):
 		_configurar_finalizacion_mapa()
 
 func detener_video():
+	_juego_esperando_video = false
+	_video_espera_audio = false
+	video_pendiente.clear()
+	if video_manager != null and video_manager.esta_convirtiendo():
+		video_manager.cancelar()
 	video_activo = false
 	video_es_nativo = false
 	video_es_android = false
@@ -6010,6 +6050,8 @@ func _saltar_intro() -> void:
 			reproductor_video.stop()
 			reproductor_video.play()
 			reproductor_video.stream_position = clampf(tiempo_salto, 0.0, reproductor_video.get_stream_length())
+			reproductor_video.paused = false
+			_video_espera_audio = false
 
 func _pausar_juego(automatico_por_foco: bool = false):
 	if not jugando or partida_terminada or derrota_pendiente or vida_actual <= 0.0 or pausa_activa:
@@ -6060,7 +6102,7 @@ func reanudar_juego():
 		$AudioStreamPlayer.stream_paused = false
 	audio_reproduciendose_antes_pausa = false
 	var reproductor_video = _reproductor_video_actual()
-	if video_reproduciendose_antes_pausa and reproductor_video != null:
+	if video_reproduciendose_antes_pausa and reproductor_video != null and not _video_espera_audio:
 		reproductor_video.paused = false
 	video_reproduciendose_antes_pausa = false
 	if cursor_osu != null:
@@ -6767,7 +6809,7 @@ func construir_panel_perfiles():
 	var dialogo_cuenta := AcceptDialog.new()
 	dialogo_cuenta.title = "Cuenta online"
 	dialogo_cuenta.name = "DialogoCuentaOnline"
-	dialogo_cuenta.size = Vector2i(430, 290)
+	dialogo_cuenta.size = Vector2i(430, 340)
 	capa_ui.add_child(dialogo_cuenta)
 	var contenido_cuenta := VBoxContainer.new()
 	contenido_cuenta.custom_minimum_size.x = 390
@@ -6794,6 +6836,13 @@ func construir_panel_perfiles():
 	campo_cuenta_clave.max_length = 128
 	campo_cuenta_clave.custom_minimum_size.y = 40
 	contenido_cuenta.add_child(campo_cuenta_clave)
+	campo_cuenta_recordar = CheckBox.new()
+	campo_cuenta_recordar.name = "RecordarSesion"
+	campo_cuenta_recordar.text = "Mantener sesión iniciada"
+	campo_cuenta_recordar.disabled = OS.get_name() != "Linux"
+	campo_cuenta_recordar.button_pressed = red.cuenta_recordada
+	campo_cuenta_recordar.tooltip_text = "En Linux guarda un token en el equipo, accesible solo para tu usuario. No guarda la contraseña."
+	contenido_cuenta.add_child(campo_cuenta_recordar)
 	var botones_cuenta := HBoxContainer.new()
 	botones_cuenta.add_theme_constant_override("separation", 8)
 	contenido_cuenta.add_child(botones_cuenta)
@@ -6807,11 +6856,12 @@ func construir_panel_perfiles():
 		boton.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		boton.custom_minimum_size.y = 40
 		boton.pressed.connect(func():
-			if red.iniciar_sesion_cuenta(campo_cuenta_nombre.text, campo_cuenta_clave.text, accion["registrar"]):
+			if red.iniciar_sesion_cuenta(campo_cuenta_nombre.text, campo_cuenta_clave.text, accion["registrar"], campo_cuenta_recordar.button_pressed):
 				campo_cuenta_clave.clear()
 		)
 		botones_cuenta.add_child(boton)
 	var boton_salir_cuenta := Button.new()
+	boton_salir_cuenta.name = "CerrarSesionCuenta"
 	boton_salir_cuenta.text = "Cerrar sesión"
 	boton_salir_cuenta.custom_minimum_size.y = 40
 	boton_salir_cuenta.pressed.connect(red.cerrar_sesion_cuenta)
@@ -6887,6 +6937,8 @@ func _on_cuenta_cambiada(nombre: String, mensaje: String) -> void:
 		lbl_estado_cuenta.text = mensaje
 	if not nombre.is_empty() and campo_cuenta_nombre != null:
 		campo_cuenta_nombre.text = nombre
+	if red.cuenta_recordada and campo_cuenta_recordar != null:
+		campo_cuenta_recordar.button_pressed = true
 
 func _refrescar_panel_perfiles():
 	if lista_perfiles_vbox == null or perfil_manager == null:
@@ -7083,6 +7135,7 @@ func _on_perfil_cambiado(_id: String):
 	_refrescar_panel_perfiles()
 
 func mostrar_perfiles():
+	_juego_esperando_video = false
 	if panel_perfiles == null:
 		return
 	_refrescar_panel_perfiles()
@@ -7677,6 +7730,7 @@ func _actualizar_layout_multijugador() -> void:
 		publicas.custom_minimum_size.x = 0.0 if ancho < 1020.0 else 340.0
 
 func mostrar_multijugador():
+	_juego_esperando_video = false
 	if panel_multijugador == null:
 		return
 	panel_menu_principal.visible = false
@@ -7974,6 +8028,7 @@ func _on_mj_iniciar():
 		"version": dif["version"],
 		"archivo": dif["archivo"],
 		"hash_sha256": hash_mapa,
+		"beatmapset_id": int(dif.get("beatmapset_id", 0)),
 		"mods": _lista_mods_activos()
 	})
 	if not _preparar_mapa_sin_iniciar():
@@ -7990,6 +8045,10 @@ func _on_red_partida_preparar(mapa: Dictionary):
 	panel_menu_principal.visible = false
 	panel_selector.visible = false
 	panel_multijugador.visible = true
+	if not _mj_mapa_pendiente.is_empty():
+		_mj_mapa_pendiente.clear()
+		if ventana_osu != null:
+			ventana_osu.cancelar_descarga_automatica()
 	if red.es_host:
 		return
 	if not _aplicar_mods_sala(mapa.get("mods", [])):
@@ -8020,6 +8079,8 @@ func _on_red_partida_cancelada(motivo: String):
 	_mj_esperando_inicio = false
 	_mj_mapa_ya_cargado = false
 	_mj_mapa_pendiente.clear()
+	if ventana_osu != null:
+		ventana_osu.cancelar_descarga_automatica()
 	jugando = false
 	musica_iniciada = false
 	$AudioStreamPlayer.stop()
@@ -8053,53 +8114,27 @@ func _seleccionar_mapa_de_red(mapa: Dictionary, descargar_si_falta: bool = true)
 			red.marcar_no_listo(_mj_error_mapa)
 		return false
 
-	var mapas_candidatos: Array[int] = []
-	for i in range(biblioteca_mapas.size()):
-		var m = biblioteca_mapas[i]
-		if str(m["titulo"]) != titulo or str(m["artista"]) != artista:
-			continue
-		mapas_candidatos.append(i)
-
-	var dificultades_candidatas: Array[Dictionary] = []
-	for idx_mapa in mapas_candidatos:
-		var dificultades: Array = biblioteca_mapas[idx_mapa]["dificultades"]
-		for d in range(dificultades.size()):
-			if str(dificultades[d]["version"]) == version:
-				dificultades_candidatas.append({"mapa": idx_mapa, "dificultad": d})
-	for idx_mapa in mapas_candidatos:
-		var dificultades: Array = biblioteca_mapas[idx_mapa]["dificultades"]
-		for d in range(dificultades.size()):
-			if str(dificultades[d]["archivo"]).to_lower() == archivo.to_lower():
-				var ya_agregada := false
-				for candidata in dificultades_candidatas:
-					if int(candidata["mapa"]) == idx_mapa and int(candidata["dificultad"]) == d:
-						ya_agregada = true
-						break
-				if not ya_agregada:
-					dificultades_candidatas.append({"mapa": idx_mapa, "dificultad": d})
-
 	var hash_distinto := false
-	for candidata in dificultades_candidatas:
-		var idx_mapa := int(candidata["mapa"])
-		var idx_dificultad := int(candidata["dificultad"])
+	for idx_mapa in range(biblioteca_mapas.size()):
 		var info_mapa: Dictionary = biblioteca_mapas[idx_mapa]
-		var dificultad: Dictionary = info_mapa["dificultades"][idx_dificultad]
-		var hash_local := _calcular_hash_dificultad(str(info_mapa["ruta"]), str(dificultad["archivo"]))
-		if hash_local == hash_esperado:
-			seleccionar_cancion(idx_mapa, idx_dificultad)
-			return true
-		hash_distinto = true
-
-	if hash_distinto:
-		_mj_error_mapa = "La misma dificultad está instalada, pero su contenido no coincide con el del anfitrión. Actualicen ese mapa."
-		if lbl_mj_estado != null:
-			lbl_mj_estado.text = _mj_error_mapa
-			lbl_mj_estado.modulate = Color(1.0, 0.5, 0.4)
-		if red != null and red.partida_en_curso:
-			red.marcar_no_listo(_mj_error_mapa)
-		return false
+		var mismo_titulo := str(info_mapa["titulo"]) == titulo and str(info_mapa["artista"]) == artista
+		var dificultades: Array = info_mapa["dificultades"]
+		for idx_dificultad in range(dificultades.size()):
+			var dificultad: Dictionary = dificultades[idx_dificultad]
+			var mismo_archivo := str(dificultad["archivo"]).get_file().to_lower() == archivo.get_file().to_lower()
+			if not mismo_archivo and not (mismo_titulo and str(dificultad["version"]) == version):
+				continue
+			var hash_local := _calcular_hash_dificultad(str(info_mapa["ruta"]), str(dificultad["archivo"]))
+			if hash_local == hash_esperado:
+				seleccionar_cancion(idx_mapa, idx_dificultad)
+				return true
+			hash_distinto = true
 
 	if not descargar_si_falta:
+		if hash_distinto:
+			_mj_error_mapa = "La dificultad instalada no coincide con la del anfitrión."
+			if red != null and red.partida_en_curso:
+				red.marcar_no_listo(_mj_error_mapa)
 		return false
 	# El cliente no tiene la dificultad exacta: descargarla desde osu.direct.
 	_mj_esperando_inicio = false
@@ -8170,11 +8205,13 @@ func _iniciar_descarga_mapa_pendiente() -> void:
 	ventana_osu.descargar_automatico(
 		str(_mj_mapa_pendiente.get("artista", "")),
 		str(_mj_mapa_pendiente.get("titulo", "")),
-		str(_mj_mapa_pendiente.get("version", ""))
+		str(_mj_mapa_pendiente.get("version", "")),
+		int(_mj_mapa_pendiente.get("beatmapset_id", 0)),
+		str(_mj_mapa_pendiente.get("hash_sha256", ""))
 	)
 
 
-func _on_descarga_mapa_pendiente(exito: bool, _ruta: String, mensaje: String) -> void:
+func _on_descarga_mapa_pendiente(exito: bool, ruta: String, mensaje: String) -> void:
 	if red == null or not red.partida_en_curso:
 		_mj_mapa_pendiente.clear()
 		return
@@ -8185,10 +8222,22 @@ func _on_descarga_mapa_pendiente(exito: bool, _ruta: String, mensaje: String) ->
 		_mj_mapa_pendiente.clear()
 		red.marcar_no_listo(mensaje)
 		return
-	escanear_biblioteca()
+	escanear_biblioteca(ruta)
 	var mapa := _mj_mapa_pendiente.duplicate(true)
 	_mj_mapa_pendiente.clear()
-	if not _seleccionar_mapa_de_red(mapa, false):
+	var seleccionada := false
+	for idx_mapa in range(biblioteca_mapas.size()):
+		var info_mapa: Dictionary = biblioteca_mapas[idx_mapa]
+		if str(info_mapa["ruta"]) != ruta:
+			continue
+		var dificultades: Array = info_mapa["dificultades"]
+		for idx_dificultad in range(dificultades.size()):
+			if _calcular_hash_dificultad(ruta, str(dificultades[idx_dificultad]["archivo"])) == str(mapa.get("hash_sha256", "")).to_lower():
+				seleccionar_cancion(idx_mapa, idx_dificultad)
+				seleccionada = true
+				break
+		break
+	if not seleccionada and not _seleccionar_mapa_de_red(mapa, false):
 		if _mj_error_mapa != "":
 			return
 		red.marcar_no_listo("La descarga terminó, pero no se encontró la dificultad exacta.")
@@ -8306,6 +8355,7 @@ func _crear_fila_hud_mj() -> HBoxContainer:
 	return fila
 
 func mostrar_ranking(desde_menu: bool):
+	_juego_esperando_video = false
 	if panel_ranking == null:
 		return
 	rank_ver_todos = desde_menu
@@ -8514,6 +8564,15 @@ func _on_jugar_presionado():
 	$AudioStreamPlayer.pitch_scale = 1.0
 	if indice_mapa_sel < 0 or indice_mapa_sel >= biblioteca_mapas.size():
 		return
+	var mapa_seleccionado: Dictionary = biblioteca_mapas[indice_mapa_sel]
+	if (
+		not video_pendiente.is_empty()
+		and video_pendiente.get("ruta", "") == mapa_seleccionado.get("ruta", "")
+		and not (red != null and red.activo() and red.partida_en_curso)
+	):
+		_juego_esperando_video = true
+		mostrar_aviso_video("Preparando video antes de iniciar la partida...")
+		return
 	if red != null and red.partida_en_curso and not _mj_mapa_ya_cargado:
 		red.marcar_no_listo("El mapa no está preparado en este cliente.")
 		return
@@ -8539,6 +8598,10 @@ func _on_jugar_presionado():
 		cargar_fondo_desde_osz(mapa["ruta"], dif["archivo"])
 		if not cargar_mapa_desde_osz(mapa["ruta"], dif["archivo"]):
 			lbl_info_sel.text = "No se pudo cargar el mapa: %s" % error_carga_mapa
+			return
+		if not video_pendiente.is_empty() and not (red != null and red.activo() and red.partida_en_curso):
+			_juego_esperando_video = true
+			mostrar_aviso_video("Preparando video antes de iniciar la partida...")
 			return
 	_configurar_finalizacion_mapa()
 	
@@ -8584,6 +8647,7 @@ func _on_jugar_presionado():
 	_reiniciar_video_para_juego()
 
 func _reiniciar_video_para_juego() -> void:
+	_video_espera_audio = false
 	if not video_activo:
 		return
 	var vp_rep = _reproductor_video_actual()
@@ -8592,9 +8656,11 @@ func _reiniciar_video_para_juego() -> void:
 	if video_es_android:
 		vp_rep.stream_position = 0.0
 		vp_rep.play()
-		return
-	vp_rep.stop()
-	vp_rep.play()
+	else:
+		vp_rep.stop()
+		vp_rep.play()
+	vp_rep.paused = true
+	_video_espera_audio = true
 
 func volver_al_menu():
 	if pausa_activa:
@@ -8666,6 +8732,8 @@ func limpiar_partida():
 		reproductor_derrota.stop()
 	notas_pendientes.clear()
 	indice_nota_pendiente = 0
+	if follow_points != null:
+		follow_points.limpiar()
 	periodos_descanso.clear()
 	indice_proximo_evento_descanso = 0
 	inicio_evento_descanso_actual = -1.0
@@ -9466,6 +9534,8 @@ func cargar_mapa_desde_osz(ruta: String, archivo_osu_interno: String) -> bool:
 		tiempo_preempt = (1200.0 - 750.0 * (ar - 5.0) / 5.0) / 1000.0
 	else:
 		tiempo_preempt = 1.2
+	if follow_points != null:
+		follow_points.configurar(notas_pendientes, tiempo_preempt, radio_escalado, escala_campo, skin_manager)
 	return true
 
 static func marcar_fin_combo_sets(notas: Array) -> void:
@@ -10786,6 +10856,11 @@ func _process(delta):
 			musica_iniciada = true
 			lbl_preparate.visible = false
 			$AudioStreamPlayer.play(0.0)
+			if _video_espera_audio:
+				var reproductor_video = _reproductor_video_actual()
+				if reproductor_video != null:
+					reproductor_video.paused = false
+				_video_espera_audio = false
 			tiempo = 0.0
 		else:
 			tiempo = -tiempo_espera * _velocidad_mapa()
@@ -10818,6 +10893,8 @@ func _process(delta):
 
 	_tiempo_entrada_ultimo_frame = tiempo
 	_tiempo_entrada_ultimo_usec = Time.get_ticks_usec()
+	if follow_points != null:
+		follow_points.actualizar(tiempo)
 	_actualizar_nightcore(tiempo)
 	_aplicar_drenaje_pasivo(delta * _velocidad_mapa(), tiempo)
 	_actualizar_evento_descanso(tiempo)

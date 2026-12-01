@@ -5,6 +5,17 @@ room host and its players. It binds to localhost by default; expose it through
 the existing Cloudflare Tunnel rather than opening the game port to the public
 Internet.
 
+Al iniciar una partida, el cliente busca la dificultad exacta mediante su
+huella SHA-256. Si falta, intenta descargar el beatmapset indicado por el
+anfitrión desde los espejos configurados y verifica la huella antes de
+guardarlo, sin sobrescribir mapas existentes. Los mapas modificados o no
+disponibles en esos espejos pueden requerir una instalación manual de la
+misma versión.
+
+La prueba `tests/test_multiplayer_public_relay.gd` necesita un relay aislado y
+una base SQLite temporal. Indica su dirección con
+`BEATPULSE_TEST_RELAY_URL`; no uses el servidor de jugadores para esa prueba.
+
 ```sh
 ./server/start.sh
 ```
@@ -24,15 +35,27 @@ tunnel config, it starts locally and prints a warning.
 sesión requieren nombre (3–24 caracteres: letras, números, espacios, `_` o
 `-`) y contraseña (10–128 caracteres). Las contraseñas se guardan mediante
 scrypt con salt aleatorio; no existe recuperación por correo. El cliente solo
-envía credenciales por WSS o a un servidor local y conserva el token solo en
-memoria. La sesión dura hasta 12 horas y se invalida al reiniciar el relay;
-cerrar sesión o iniciar en otra conexión también revoca la sesión anterior.
-Las cuentas se asocian al perfil local activo durante la sesión: cambiar de
-perfil local cierra la sesión online.
+envía credenciales por WSS o a un servidor local. Sin la opción de recordar,
+el token se conserva solo en memoria, dura hasta 12 horas y se invalida al
+reiniciar el relay. En Linux, **Mantener sesión iniciada** guarda el token
+(no la contraseña) en `user://sesiones_online`, con permisos 0700 para el
+directorio y 0600 para el archivo. El token no está cifrado: otros programas
+que se ejecuten como el mismo usuario pueden leerlo. El servidor guarda solo
+su hash y lo conserva sin vencimiento, incluso después de reiniciar, hasta
+cerrar sesión o iniciar sesión de nuevo. No actives esta opción en una cuenta
+compartida. La opción no está disponible en otras plataformas.
 
-- `{"op":"account_register","username":"…","password":"…"}`
-  crea una cuenta; `account_login` inicia sesión.
+Cerrar sesión conectado elimina el token local y solicita su revocación en el
+servidor; el juego informa cuando recibe la confirmación. Sin conexión solo
+puede eliminarse el token local, y se muestra que no fue posible revocarlo
+en el servidor. Las cuentas se asocian al perfil local activo durante la
+sesión: cambiar de perfil local cierra la sesión online. La opción requiere
+actualizar y reiniciar el relay; el cliente avisa si el servidor no la admite.
+
+- `{"op":"account_register","username":"…","password":"…","remember":true}`
+  crea una cuenta; `account_login` inicia sesión. `remember` es opcional.
 - `account_authenticated` devuelve `account_id`, `username` y un `token`.
+  También devuelve `remembered` cuando el servidor pudo conservar el token.
   `account_resume` con ese token reanuda la sesión al reconectar;
   `account_logout` cierra la sesión. No registrar contraseñas ni tokens.
 - Solo una conexión autenticada puede enviar `profile_update`,

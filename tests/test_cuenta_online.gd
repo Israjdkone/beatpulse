@@ -1,18 +1,21 @@
 extends SceneTree
 
-const ENDPOINT := "ws://127.0.0.1:28137/lobby"
-
 func _initialize() -> void:
 	call_deferred("_ejecutar")
 
 func _ejecutar() -> void:
+	var endpoint := OS.get_environment("BEATPULSE_TEST_RELAY_URL")
+	if endpoint.is_empty():
+		push_error("BEATPULSE_TEST_RELAY_URL debe apuntar a un relay aislado.")
+		quit(1)
+		return
 	var juego = load("res://juego.tscn").instantiate()
 	root.add_child(juego)
 	await process_frame
 	if juego.red._lobby_ws != null:
 		juego.red._lobby_ws.close()
 		juego.red._lobby_ws = null
-	juego.red.solicitar_salones_publicos(ENDPOINT)
+	juego.red.solicitar_salones_publicos(endpoint)
 	for _i in range(240):
 		await process_frame
 		if juego.red._lobby_ws != null and juego.red._lobby_ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
