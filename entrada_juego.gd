@@ -37,8 +37,14 @@ var _botones_mouse_presionados: Dictionary = {}
 var _teclas_presionadas: Dictionary = {}
 var bloqueada: bool = false
 var usar_dedo_primario_como_cursor: bool = OS.has_feature("android")
+var reproduciendo_replay: bool = false
+var posicion_replay := Vector2.ZERO
+var botones_replay := 0
+var cursor_automatico_activo := false
+var posicion_cursor_automatico := Vector2.ZERO
 
 const META_EVENTO_VISUAL_REGISTRADO: StringName = &"beatpulse_visual_input_registered"
+const META_EVENTO_REPLAY: StringName = &"beatpulse_replay_input"
 
 func _enter_tree():
 	instancia = self
@@ -95,6 +101,8 @@ func teclas_de_jugador(id_jugador: int) -> Array:
 	return []
 
 func _input(event):
+	if reproduciendo_replay and not event.has_meta(META_EVENTO_REPLAY):
+		return
 	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
 		if event is InputEventMouseButton:
 			return
@@ -241,6 +249,8 @@ func registrar_evento_visual(event: InputEvent):
 func presionando(id_jugador: int) -> bool:
 	if bloqueada:
 		return false
+	if reproduciendo_replay:
+		return id_jugador == 0 and botones_replay != 0
 	for p in punteros.values():
 		if int(p["jugador"]) == id_jugador and bool(p["presionado"]):
 			return true
@@ -251,6 +261,10 @@ func presionando(id_jugador: int) -> bool:
 
 ## Posición del puntero del jugador. Si no hay puntero activo, devuelve el mouse.
 func posicion(id_jugador: int) -> Vector2:
+	if reproduciendo_replay and id_jugador == 0:
+		return posicion_replay
+	if cursor_automatico_activo and id_jugador == 0:
+		return posicion_cursor_automatico
 	for p in punteros.values():
 		if int(p["jugador"]) == id_jugador:
 			return p["pos"]
@@ -312,6 +326,10 @@ func jugador_de_tecla(keycode: int) -> int:
 
 ## Posición del puntero más reciente (dedo o mouse). Útil para dibujar el cursor.
 func posicion_ultimo_puntero() -> Vector2:
+	if reproduciendo_replay:
+		return posicion_replay
+	if cursor_automatico_activo:
+		return posicion_cursor_automatico
 	if es_dedo_cursor(_dedo_cursor):
 		return punteros[_dedo_cursor]["pos"]
 	var mejor := Vector2(-99999.0, -99999.0)
@@ -328,6 +346,8 @@ func posicion_ultimo_puntero() -> Vector2:
 
 ## True si hay al menos un dedo/mouse presionado.
 func hay_presion() -> bool:
+	if reproduciendo_replay:
+		return not bloqueada and botones_replay != 0
 	return not bloqueada and (not punteros.is_empty() or _mouse_presionado or not _teclas_presionadas.is_empty())
 
 static func codigo_tecla_evento(event: InputEventKey) -> int:

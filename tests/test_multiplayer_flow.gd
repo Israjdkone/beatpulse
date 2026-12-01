@@ -203,13 +203,40 @@ SliderTickRate:1
 		return
 	for _i in range(120):
 		await process_frame
-		if host.jugadores.size() == 2 and client.estado == NetScript.Estado.CONECTADO:
+		if host.jugadores.size() == 2 and client.jugadores.size() == 2 and client.estado == NetScript.Estado.CONECTADO:
 			break
 	if host.jugadores.size() != 2 or client.estado != NetScript.Estado.CONECTADO:
 		push_error("La sala TCP local no completó la conexión de cliente")
 		host.queue_free()
 		client.queue_free()
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(ruta_mapa))
+		quit(1)
+		return
+
+	var chat_host: Array = []
+	var chat_cliente: Array = []
+	host.mensaje_sala.connect(func(id: int, nombre: String, texto: String): chat_host.append([id, nombre, texto]))
+	client.mensaje_sala.connect(func(id: int, nombre: String, texto: String): chat_cliente.append([id, nombre, texto]))
+	client.enviar_mensaje_sala("Hola desde LAN")
+	for _i in range(120):
+		await process_frame
+		if not chat_host.is_empty() and not chat_cliente.is_empty():
+			break
+	if chat_host.size() != 1 or chat_cliente.size() != 1 or chat_host[0][2] != "Hola desde LAN" or chat_cliente[0][2] != "Hola desde LAN":
+		push_error("El chat LAN no llegó al host y al cliente")
+		quit(1)
+		return
+	host.enviar_mensaje_sala("Hola del anfitrión")
+	for _i in range(120):
+		await process_frame
+		if chat_cliente.size() == 2:
+			break
+	if chat_host.size() != 2 or chat_cliente.size() != 2 or chat_cliente[1][0] != 1:
+		push_error("El chat del anfitrión no llegó al cliente")
+		quit(1)
+		return
+	if client.enviar_mensaje_sala("x".repeat(257)) or client.enviar_mensaje_sala("línea\nextra"):
+		push_error("Se aceptó un mensaje de chat inválido")
 		quit(1)
 		return
 
@@ -260,6 +287,35 @@ SliderTickRate:1
 		host.queue_free()
 		client.queue_free()
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(ruta_mapa))
+		quit(1)
+		return
+
+	cancelado_host.clear()
+	cancelado_cliente.clear()
+	host.iniciar_partida()
+	if client.cancelar_partida_host() or not host.cancelar_partida_host():
+		push_error("Solo el anfitrión debe poder cancelar una partida")
+		quit(1)
+		return
+	for _i in range(120):
+		await process_frame
+		if not cancelado_cliente.is_empty():
+			break
+	if cancelado_host.is_empty() or cancelado_cliente.is_empty():
+		push_error("La cancelación del anfitrión no llegó al cliente")
+		quit(1)
+		return
+	var id_cliente: int = client._mi_id
+	if client.expulsar_jugador(1) or host.expulsar_jugador(1) or not host.expulsar_jugador(id_cliente):
+		push_error("Solo el anfitrión debe poder expulsar a otro jugador")
+		quit(1)
+		return
+	for _i in range(240):
+		await process_frame
+		if client.estado == NetScript.Estado.DESCONECTADO:
+			break
+	if host.jugadores.has(id_cliente) or client.estado != NetScript.Estado.DESCONECTADO:
+		push_error("La expulsión LAN no cerró la conexión del jugador")
 		quit(1)
 		return
 

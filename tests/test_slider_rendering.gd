@@ -300,7 +300,7 @@ func _ejecutar():
 		push_error("La representación visual alteró la trayectoria usada por el gameplay")
 		quit(1)
 		return
-	nota.actualizar(1.175)
+	nota.actualizar(1.0 + 1.0 / 3.0)
 	if (
 		not trazo.visible
 		or not is_equal_approx(float(material.get_shader_parameter("global_alpha")), 0.5)
@@ -308,6 +308,68 @@ func _ejecutar():
 		push_error("El slider no aplica una opacidad global al trazo completo")
 		quit(1)
 		return
+	nota.duracion_slider = 1.0
+	nota.mod_hidden = true
+	nota.actualizar(1.4)
+	if not is_equal_approx(float(material.get_shader_parameter("global_alpha")), 0.6):
+		push_error("El cuerpo del slider con Hidden debe aparecer más lentamente que la cabeza")
+		quit(1)
+		return
+	nota.actualizar(2.0)
+	var alpha_inicio: float = material.get_shader_parameter("global_alpha")
+	if nota.opacidad_hidden > 0.01 or nota.alpha_entrada < 0.99 or alpha_inicio <= 0.01:
+		push_error("Hidden no debe ocultar la bola ni el cuerpo al comenzar el slider")
+		quit(1)
+		return
+	nota.cabeza_resuelta = true
+	nota.actualizar(2.5)
+	var alpha_medio: float = material.get_shader_parameter("global_alpha")
+	if alpha_medio <= 0.01 or alpha_medio >= alpha_inicio or nota.alpha_entrada < 0.99:
+		push_error("El cuerpo de Hidden debe desvanecerse durante el slider, sin ocultar la bola")
+		quit(1)
+		return
+	nota.actualizar(3.0)
+	if trazo.visible or float(material.get_shader_parameter("global_alpha")) > 0.01:
+		push_error("El cuerpo de Hidden debe desaparecer al terminar el slider")
+		quit(1)
+		return
+	if DisplayServer.get_name() != "headless":
+		var viewport_bola := SubViewport.new()
+		viewport_bola.size = Vector2i(300, 200)
+		viewport_bola.transparent_bg = true
+		viewport_bola.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		root.add_child(viewport_bola)
+		var slider_hidden = load("res://nota.tscn").instantiate()
+		slider_hidden.es_slider = true
+		slider_hidden.mod_hidden = true
+		slider_hidden.duracion_slider = 1.0
+		slider_hidden.puntos_slider = PackedVector2Array([Vector2.ZERO, Vector2(120, 0)])
+		slider_hidden.position = Vector2(80, 100)
+		slider_hidden.cabeza_resuelta = true
+		viewport_bola.add_child(slider_hidden)
+		await process_frame
+		slider_hidden.actualizar(2.5)
+		slider_hidden.trazo_slider.visible = false
+		await process_frame
+		await RenderingServer.frame_post_draw
+		var imagen_bola := viewport_bola.get_texture().get_image()
+		if imagen_bola.get_pixel(140, 100).a < 0.1:
+			push_error("La bola del slider debe ser visible durante Hidden")
+			quit(1)
+			return
+		var imagen_skin := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+		imagen_skin.fill(Color.WHITE)
+		slider_hidden._tex_sliderb = ImageTexture.create_from_image(imagen_skin)
+		slider_hidden.queue_redraw()
+		await process_frame
+		await RenderingServer.frame_post_draw
+		imagen_bola = viewport_bola.get_texture().get_image()
+		if imagen_bola.get_pixel(140, 100).a < 0.9:
+			push_error("La bola de una skin debe permanecer visible durante Hidden")
+			quit(1)
+			return
+		viewport_bola.queue_free()
+		await process_frame
 
 	var nota_cruce = load("res://nota.tscn").instantiate()
 	nota_cruce.es_slider = true
@@ -338,6 +400,12 @@ func _ejecutar():
 		"tex": ImageTexture.create_from_image(imagen_sliderb),
 		"hd": false
 	}
+	var imagen_tick := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	imagen_tick.fill(Color.MAGENTA)
+	skin_manager_prueba.texturas["sliderscorepoint"] = {
+		"tex": ImageTexture.create_from_image(imagen_tick),
+		"hd": false
+	}
 	var nota_skin = load("res://nota.tscn").instantiate()
 	nota_skin.es_slider = true
 	nota_skin.radio = 36.0
@@ -345,22 +413,99 @@ func _ejecutar():
 	nota_skin.puntos_slider_visual = puntos_visual
 	root.add_child(nota_skin)
 	await process_frame
-	var viewport_textura: SubViewport = nota_skin.get("_viewport_textura_slider")
 	var material_skin: ShaderMaterial = nota_skin.trazo_slider.material
-	var linea_textura: Line2D = viewport_textura.get_child(0).get_child(0) if viewport_textura != null else null
+	var viewports := 0
+	for hijo in nota_skin.get_children():
+		if hijo is SubViewport:
+			viewports += 1
 	if (
-		viewport_textura == null
-		or viewport_textura.render_target_update_mode != SubViewport.UPDATE_ONCE
+		viewports != 1
 		or material_skin.get_shader_parameter("slider_border_color") != skin_manager_prueba.color_borde_slider
 		or material_skin.get_shader_parameter("slider_track_color") != skin_manager_prueba.color_track_slider
-		or not material_skin.get_shader_parameter("use_slider_body_texture")
-		or linea_textura == null
-		or linea_textura.texture != skin_manager_prueba.texturas["sliderb"]["tex"]
-		or linea_textura.texture_mode != Line2D.LINE_TEXTURE_TILE
+		or nota_skin._tex_sliderb != skin_manager_prueba.texturas["sliderb"]["tex"]
+		or nota_skin._tex_sliderscorepoint != skin_manager_prueba.texturas["sliderscorepoint"]["tex"]
 	):
-		push_error("El slider no aplica los colores y la textura de la skin")
+		push_error("El slider debe usar sliderb solo para la bola y sliderscorepoint para ticks")
 		quit(1)
 		return
+
+	var nombre_skin := "test-slider-animado-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+	var carpeta_skin := ProjectSettings.globalize_path("user://skins").path_join(nombre_skin)
+	DirAccess.make_dir_recursive_absolute(carpeta_skin)
+	var frame_rojo := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	frame_rojo.fill(Color.RED)
+	var frame_verde := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	frame_verde.fill(Color.GREEN)
+	if (
+		frame_rojo.save_png(carpeta_skin.path_join("sliderb0.png")) != OK
+		or frame_verde.save_png(carpeta_skin.path_join("sliderb1.png")) != OK
+		or imagen_tick.save_png(carpeta_skin.path_join("sliderscorepoint.png")) != OK
+	):
+		push_error("No se pudieron crear las texturas de prueba")
+		quit(1)
+		return
+	var archivo_ini := FileAccess.open(carpeta_skin.path_join("skin.ini"), FileAccess.WRITE)
+	if archivo_ini == null:
+		push_error("No se pudo crear skin.ini de prueba")
+		quit(1)
+		return
+	archivo_ini.store_string("[General]\nAllowSliderBallTint: 1\n")
+	archivo_ini.close()
+	skin_manager_prueba.cargar_skin(nombre_skin)
+	if skin_manager_prueba.frames_sliderb.size() != 2 or not skin_manager_prueba.skin_slider_ball_tint:
+		push_error("La skin debe cargar los fotogramas numerados y el tinte de la bola")
+		quit(1)
+		return
+	if DisplayServer.get_name() != "headless":
+		var viewport_tick := SubViewport.new()
+		viewport_tick.size = Vector2i(320, 200)
+		viewport_tick.transparent_bg = true
+		viewport_tick.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		root.add_child(viewport_tick)
+		var animado = load("res://nota.tscn").instantiate()
+		animado.position = Vector2(70, 100)
+		animado.es_slider = true
+		animado.radio = 20.0
+		animado.color_combo = Color(0.5, 1.0, 1.0)
+		animado.puntos_slider = PackedVector2Array([Vector2.ZERO, Vector2(160, 0)])
+		animado.tiempo_objetivo = 0.0
+		animado.tiempo_aparicion = 1.0
+		animado.duracion_slider = 1.0
+		animado.velocidad_slider_osu = 0.3
+		animado.tiempos_ticks_slider = PackedFloat32Array([0.5])
+		animado.cabeza_resuelta = true
+		animado.alpha_cabeza = 0.0
+		viewport_tick.add_child(animado)
+		await process_frame
+		animado.actualizar(0.005)
+		animado.trazo_slider.visible = false
+		await process_frame
+		await RenderingServer.frame_post_draw
+		var imagen_frame := viewport_tick.get_texture().get_image()
+		var color_bola := imagen_frame.get_pixel(71, 100)
+		if color_bola.r < 0.45 or color_bola.r > 0.55 or imagen_frame.get_pixel(150, 100).b < 0.9:
+			push_error("La bola debe usar el tinte y el tick la imagen de la skin")
+			quit(1)
+			return
+		animado.actualizar(0.025)
+		animado.trazo_slider.visible = false
+		await process_frame
+		await RenderingServer.frame_post_draw
+		imagen_frame = viewport_tick.get_texture().get_image()
+		if imagen_frame.get_pixel(74, 100).g < 0.9:
+			push_error("La bola debe avanzar al siguiente fotograma animado")
+			quit(1)
+			return
+		viewport_tick.queue_free()
+		await process_frame
+	skin_manager_prueba.cargar_skin("Default")
+	if not skin_manager_prueba.frames_sliderb.is_empty() or skin_manager_prueba.skin_slider_ball_tint:
+		push_error("Al cambiar de skin no deben quedar la animación ni el tinte anteriores")
+		quit(1)
+		return
+	for archivo in ["sliderb0.png", "sliderb1.png", "sliderscorepoint.png", "skin.ini"]:
+		DirAccess.remove_absolute(carpeta_skin.path_join(archivo))
+	DirAccess.remove_absolute(carpeta_skin)
 
 	nota.queue_free()
 	nota_cruce.queue_free()

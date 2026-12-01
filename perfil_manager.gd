@@ -11,13 +11,20 @@ const RUTA_PERFILES = "user://perfiles.json"
 const DIR_FOTOS = "user://perfiles"
 const MAX_PERFILES = 16
 const TAM_FOTO = 256
-const VERSION_PUNTUACION: int = 2
+const MAX_BYTES_FOTO_RED = 262144
+const MAX_LADO_FOTO_RED = 512
+const FIRMA_PNG = [137, 80, 78, 71, 13, 10, 26, 10]
+const VERSION_PUNTUACION: int = 3
 const EXT_FOTO = ["png", "jpg", "jpeg", "webp", "bmp"]
 
 var perfiles: Array = []
 var id_activo: String = ""
 
 var _cache_fotos_red: Dictionary = {}
+var _foto_cache_ruta := ""
+var _foto_cache_tamano := 0
+var _foto_cache_modificacion := 0
+var _foto_cache_base64 := ""
 
 func _ready() -> void:
 	DirAccess.make_dir_recursive_absolute(DIR_FOTOS)
@@ -60,6 +67,7 @@ func cargar() -> void:
 func guardar() -> void:
 	var f := FileAccess.open(RUTA_PERFILES, FileAccess.WRITE)
 	if f == null:
+		push_error("No se pudieron guardar los perfiles locales: %s" % error_string(FileAccess.get_open_error()))
 		return
 	f.store_string(JSON.stringify({
 		"score_version": VERSION_PUNTUACION,
@@ -171,6 +179,9 @@ func foto_base64(perfil: Dictionary, tam: int = 128) -> String:
 	var ruta := ruta_foto(perfil)
 	if ruta == "" or not FileAccess.file_exists(ruta):
 		return ""
+	var modificacion := FileAccess.get_modified_time(ruta)
+	if ruta == _foto_cache_ruta and tam == _foto_cache_tamano and modificacion == _foto_cache_modificacion:
+		return _foto_cache_base64
 	var img := _cargar_imagen(ruta)
 	if img == null or img.is_empty():
 		return ""
@@ -180,17 +191,30 @@ func foto_base64(perfil: Dictionary, tam: int = 128) -> String:
 	var png := img.save_png_to_buffer()
 	if png.is_empty():
 		return ""
-	return Marshalls.raw_to_base64(png)
+	_foto_cache_ruta = ruta
+	_foto_cache_tamano = tam
+	_foto_cache_modificacion = modificacion
+	_foto_cache_base64 = Marshalls.raw_to_base64(png)
+	return _foto_cache_base64
 
 
 ## Convierte un PNG base64 recibido por la red en textura (cacheado por clave).
 func textura_desde_base64(b64: String) -> Texture2D:
-	if b64 == "":
+	if b64.is_empty() or b64.length() > ((MAX_BYTES_FOTO_RED + 2) / 3) * 4:
 		return null
 	if _cache_fotos_red.has(b64):
 		return _cache_fotos_red[b64]
 	var bytes := Marshalls.base64_to_raw(b64)
-	if bytes.is_empty():
+	if bytes.size() < 24 or bytes.size() > MAX_BYTES_FOTO_RED:
+		return null
+	for i in FIRMA_PNG.size():
+		if bytes[i] != FIRMA_PNG[i]:
+			return null
+	if bytes.slice(12, 16).get_string_from_ascii() != "IHDR":
+		return null
+	var ancho := (int(bytes[16]) << 24) | (int(bytes[17]) << 16) | (int(bytes[18]) << 8) | int(bytes[19])
+	var alto := (int(bytes[20]) << 24) | (int(bytes[21]) << 16) | (int(bytes[22]) << 8) | int(bytes[23])
+	if ancho <= 0 or alto <= 0 or ancho > MAX_LADO_FOTO_RED or alto > MAX_LADO_FOTO_RED:
 		return null
 	var img := Image.new()
 	if img.load_png_from_buffer(bytes) != OK:
@@ -271,6 +295,8 @@ func establecer_foto(id: String, ruta_origen: String) -> bool:
 	var destino := DIR_FOTOS.path_join(nombre_archivo)
 	if img.save_png(destino) != OK:
 		return false
+	_foto_cache_ruta = ""
+	_foto_cache_base64 = ""
 	p["foto"] = nombre_archivo
 	guardar()
 	perfiles_actualizados.emit()

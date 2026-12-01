@@ -2,8 +2,7 @@ class_name RankingManager
 extends Node
 
 const RUTA_RANKING = "user://ranking.json"
-const MAX_ENTRADAS_POR_MAPA = 10
-const VERSION_PUNTUACION: int = 2
+const VERSION_PUNTUACION: int = 3
 
 var datos: Dictionary = {
 	"score_version": VERSION_PUNTUACION,
@@ -55,9 +54,11 @@ func cargar():
 func guardar():
 	datos["score_version"] = VERSION_PUNTUACION
 	var f = FileAccess.open(RUTA_RANKING, FileAccess.WRITE)
-	if f != null:
-		f.store_string(JSON.stringify(datos, "\t"))
-		f.close()
+	if f == null:
+		push_error("No se pudo guardar el ranking local: %s" % error_string(FileAccess.get_open_error()))
+		return
+	f.store_string(JSON.stringify(datos, "\t"))
+	f.close()
 
 static func clave_mapa(titulo: String, artista: String, version: String) -> String:
 	return "%s - %s [%s]" % [titulo.strip_edges(), artista.strip_edges(), version.strip_edges()]
@@ -128,7 +129,7 @@ static func formatear_tiempo(seg: float) -> String:
 		return "%d:%02d:%02d" % [h, m, s]
 	return "%02d:%02d" % [m, s]
 
-func registrar_partida(titulo: String, artista: String, version: String, score: int, accuracy: float, max_combo: int, c300: int, c100: int, c50: int, cmiss: int, duracion_seg: float) -> Dictionary:
+func registrar_partida(titulo: String, artista: String, version: String, score: int, accuracy: float, max_combo: int, c300: int, c100: int, c50: int, cmiss: int, duracion_seg: float, mods: Array = []) -> Dictionary:
 	var rango = calcular_rango(c300, c100, c50, cmiss)
 	var fecha = Time.get_datetime_string_from_system(false, true)
 	if fecha.length() >= 16:
@@ -139,7 +140,7 @@ func registrar_partida(titulo: String, artista: String, version: String, score: 
 		"artista": artista,
 		"version": version,
 		"score": score,
-		"accuracy": snappedf(accuracy, 0.01),
+		"accuracy": snappedf(accuracy, 0.0001),
 		"max_combo": max_combo,
 		"rango": rango,
 		"c300": c300,
@@ -149,6 +150,7 @@ func registrar_partida(titulo: String, artista: String, version: String, score: 
 		"duracion_seg": snappedf(duracion_seg, 0.1),
 		"fecha": fecha
 	}
+	entrada["mods"] = mods.duplicate()
 	
 	var est: Dictionary = datos["estadisticas"]
 	est["partidas_jugadas"] = int(est.get("partidas_jugadas", 0)) + 1
@@ -163,17 +165,8 @@ func registrar_partida(titulo: String, artista: String, version: String, score: 
 	var clave = clave_mapa(titulo, artista, version)
 	var mapas: Dictionary = datos["mapas"]
 	var lista: Array = mapas.get(clave, [])
-	lista.append(entrada)
-	lista.sort_custom(func(a, b):
-		var sa = int(a.get("score", 0))
-		var sb = int(b.get("score", 0))
-		if sa != sb:
-			return sa > sb
-		return float(a.get("accuracy", 0.0)) > float(b.get("accuracy", 0.0))
-	)
-	if lista.size() > MAX_ENTRADAS_POR_MAPA:
-		lista.resize(MAX_ENTRADAS_POR_MAPA)
-	mapas[clave] = lista
+	if lista.is_empty() or score > int(lista[0].get("score", 0)):
+		mapas[clave] = [entrada]
 	
 	guardar()
 	return entrada

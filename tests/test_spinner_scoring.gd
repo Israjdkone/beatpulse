@@ -33,7 +33,7 @@ func _ejecutar():
 			nota.call("_registrar_angulo_spinner", angulo, 1.0 / 30.0)
 
 	if bonos != [100, 100, 100, 100, 100, 100, 1000, 1000]:
-		push_error("El bono grande debe iniciar tras los dos giros extra de osu!lazer")
+		push_error("El bono grande debe iniciar tras los dos giros extra de osu!stable")
 		quit(1)
 		return
 	if (
@@ -61,11 +61,11 @@ func _ejecutar():
 		return
 
 	if (
-		not is_equal_approx(NotaScript.calcular_rotaciones_spinner(2.0, 0.0), 3.0)
-		or not is_equal_approx(NotaScript.calcular_rotaciones_spinner(2.0, 5.0), 5.0)
-		or not is_equal_approx(NotaScript.calcular_rotaciones_spinner(2.0, 10.0), 7.0)
+		not is_equal_approx(NotaScript.calcular_rotaciones_spinner(2.0, 0.0), 3.5)
+		or not is_equal_approx(NotaScript.calcular_rotaciones_spinner(2.0, 5.0), 5.5)
+		or not is_equal_approx(NotaScript.calcular_rotaciones_spinner(2.0, 10.0), 8.0)
 	):
-		push_error("El requisito de giros del spinner no coincide con OD y duración")
+		push_error("El requisito de giros debe incluir el margen y redondeo de medios giros de osu!stable")
 		quit(1)
 		return
 

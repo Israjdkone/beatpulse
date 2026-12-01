@@ -14,6 +14,7 @@ var _colores_estela_dibujo: PackedColorArray = PackedColorArray()
 var pausado: bool = false
 var ultimo_spawn_estela: Vector2 = Vector2.ZERO
 var etiqueta_diagnostico: Label
+var _ventanas: Dictionary = {}
 
 const VIDA_ESTELA = 0.22
 const DISTANCIA_ESTELA = 3.5
@@ -27,15 +28,53 @@ func _ready():
 	if OS.has_feature("mobile") and OS.is_debug_build():
 		etiqueta_diagnostico = Label.new()
 		etiqueta_diagnostico.position = Vector2(12.0, 12.0)
-		etiqueta_diagnostico.size = Vector2(900.0, 90.0)
+		etiqueta_diagnostico.size = Vector2(1400.0, 160.0)
 		etiqueta_diagnostico.add_theme_color_override("font_color", Color(1.0, 0.9, 0.25))
 		etiqueta_diagnostico.add_theme_font_size_override("font_size", 18)
 		etiqueta_diagnostico.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		add_child(etiqueta_diagnostico)
-	_ocultar_mouse_nativo()
+	if not OS.has_feature("mobile"):
+		get_tree().node_added.connect(_registrar_ventana)
+		_registrar_ventanas_existentes(get_parent())
+	_revisar_cursor()
 
 func _exit_tree():
+	if get_tree().node_added.is_connected(_registrar_ventana):
+		get_tree().node_added.disconnect(_registrar_ventana)
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+
+func _registrar_ventanas_existentes(nodo: Node) -> void:
+	_registrar_ventana(nodo)
+	for hijo in nodo.get_children():
+		_registrar_ventanas_existentes(hijo)
+
+func _registrar_ventana(nodo: Node) -> void:
+	if not nodo is Window or not get_parent().is_ancestor_of(nodo):
+		return
+	var ventana := nodo as Window
+	if _ventanas.has(ventana.get_instance_id()):
+		return
+	_ventanas[ventana.get_instance_id()] = ventana
+	ventana.visibility_changed.connect(_revisar_cursor)
+	ventana.tree_exiting.connect(_quitar_ventana.bind(ventana.get_instance_id()))
+	_revisar_cursor()
+
+func _quitar_ventana(id: int) -> void:
+	_ventanas.erase(id)
+	_revisar_cursor()
+
+func _revisar_cursor() -> void:
+	var ventana_abierta := false
+	for ventana in _ventanas.values():
+		if is_instance_valid(ventana) and ventana.visible:
+			ventana_abierta = true
+			break
+	if pausado or ventana_abierta:
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		lienzo.visible = false
+	else:
+		_ocultar_mouse_nativo()
+		lienzo.visible = true
 
 func _ocultar_mouse_nativo():
 	# En móvil no hay mouse real: ocultarlo no hace nada y en algunos
@@ -48,7 +87,7 @@ func _ocultar_mouse_nativo():
 ## Se reaplica cada frame porque el sistema puede restaurarlo al cambiar
 ## de ventana, al abrir/cerrar diálogos o al perder el foco.
 func _mantener_mouse_oculto():
-	if pausado:
+	if pausado or not lienzo.visible:
 		return
 	if OS.has_feature("mobile"):
 		return
@@ -57,26 +96,16 @@ func _mantener_mouse_oculto():
 
 func establecer_pausado(valor: bool):
 	pausado = valor
-	if pausado:
-		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
-		lienzo.visible = false
-	else:
-		_ocultar_mouse_nativo()
-		lienzo.visible = true
+	_revisar_cursor()
 
 ## Fuerza el estado correcto del puntero del sistema. Se llama al cerrar
 ## cualquier diálogo para que el cursor nativo no se quede visible.
 func reafirmar_estado():
-	if pausado:
-		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
-		lienzo.visible = false
-	else:
-		_ocultar_mouse_nativo()
-		lienzo.visible = true
+	_revisar_cursor()
 
 func _process(delta: float):
 	_actualizar_diagnostico()
-	if pausado:
+	if pausado or not lienzo.visible:
 		return
 	_mantener_mouse_oculto()
 		
@@ -139,12 +168,21 @@ func _actualizar_diagnostico() -> void:
 			int(nota_cercana.get("numero_combo")),
 			distancia_mas_cercana
 		]
-	etiqueta_diagnostico.text = "%s\ncursor=%s canvas=%s %s" % [
-		entrada.diagnostico_ultimo_toque,
-		pos_pantalla,
-		pos_canvas,
-		linea_nota
-	]
+	var transform := get_viewport().get_canvas_transform()
+	etiqueta_diagnostico.text = (
+		"%s\ncursor=%s canvas=%s %s\nviewport=%s window=%s screen=%s scale=%s origin=%s"
+		% [
+			entrada.diagnostico_ultimo_toque,
+			pos_pantalla,
+			pos_canvas,
+			linea_nota,
+			get_viewport().get_visible_rect().size,
+			DisplayServer.window_get_size(),
+			DisplayServer.screen_get_size(),
+			transform.get_scale(),
+			transform.origin
+		]
+	)
 
 func _agregar_punto_estela(posicion: Vector2) -> void:
 	estela_puntos.append(posicion)
@@ -156,7 +194,7 @@ func _agregar_punto_estela(posicion: Vector2) -> void:
 
 func _notification(que: int):
 	if que == NOTIFICATION_APPLICATION_FOCUS_IN or que == NOTIFICATION_WM_WINDOW_FOCUS_IN:
-		if not pausado:
+		if not pausado and lienzo.visible:
 			_ocultar_mouse_nativo()
 
 func _posicion_entrada() -> Vector2:

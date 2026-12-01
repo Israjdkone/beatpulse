@@ -61,8 +61,11 @@ Version:Normal
 		quit(1)
 		return
 
+	var imagen := Image.create(8, 8, false, Image.FORMAT_RGBA8)
+	imagen.fill(Color.CORNFLOWER_BLUE)
+	var foto := Marshalls.raw_to_base64(imagen.save_png_to_buffer())
 	game.call("_on_ranking_global_recibido", key, [
-		{"rank": 1, "player_id": "top-player", "name": "Líder", "score": 9000},
+		{"rank": 1, "player_id": "top-player", "name": "Líder", "score": 9000, "photo": foto},
 		{
 			"rank": 2,
 			"player_id": game.get("perfil_manager").id_activo,
@@ -79,6 +82,16 @@ Version:Normal
 	):
 		push_error("La lista no reflejó el top global ni el puesto del perfil activo")
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(route))
+		quit(1)
+		return
+	var avatar: TextureRect = game.get("avatares_ranking_mapa").find_child("FotoPuesto1", true, false)
+	if avatar == null or avatar.texture == null:
+		push_error("El ranking de la dificultad debe mostrar la foto del jugador")
+		quit(1)
+		return
+	game.call("_actualizar_ranking_global_dificultad", {}, {})
+	if game.get("avatares_ranking_mapa").get_child_count() != 0:
+		push_error("Las fotos de la dificultad anterior no deben quedar visibles")
 		quit(1)
 		return
 

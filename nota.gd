@@ -10,9 +10,9 @@ signal slider_bonus(puntos: int)
 signal slider_combo_break(es_cabeza: bool, es_cola: bool)
 signal spinner_iniciado(nota: Node2D)
 signal spinner_limpiado
+signal desfase_golpe(milisegundos: float)
 
 const VELOCIDAD_MAX_SPINNER_RPM: float = 477.0
-const DURACION_FADE_HIDDEN: float = 0.4
 const META_EVENTO_GOLPE_CONSUMIDO: StringName = &"beatpulse_hit_input_consumed"
 
 static var tex_interior: ImageTexture
@@ -29,11 +29,14 @@ var combo_set_object_index: int = 0
 var combo_set_size: int = 1
 var es_ultimo_objeto_combo: bool = false
 var mod_hidden: bool = false
+var mod_relax: bool = false
+var mod_spinner_automatico: bool = false
 
 var es_slider: bool = false
 var puntos_slider: PackedVector2Array = PackedVector2Array()
 var puntos_slider_visual: PackedVector2Array = PackedVector2Array()
 var duracion_slider: float = 0.0
+var velocidad_slider_osu: float = 0.0
 var repeticiones: int = 1
 var tiempos_ticks_slider: PackedFloat32Array = PackedFloat32Array()
 var repeticiones_esperadas: int = 0
@@ -56,6 +59,10 @@ var tiene_angulo_previo: bool = false
 var giros_spinner_bonificados: int = 0
 
 var tiempo_actual: float = 0.0
+## Callable opcional sin argumentos que devuelve el tiempo actual del mapa, en segundos.
+var proveedor_tiempo_entrada: Callable = Callable()
+var registrar_entrada_replay: Callable = Callable()
+var velocidad_mapa: float = 1.0
 var cabeza_resuelta: bool = false
 var cabeza_acertada: bool = false
 var siguiendo_slider: bool = false
@@ -76,13 +83,25 @@ var finalizado: bool = false
 const MARGEN_COLA: float = 0.10
 
 func ventana_300() -> float:
-	return maxf(0.0, (80.0 - 6.0 * overall_difficulty) / 1000.0)
+	return float(maxi(0, floori(80.0 - 6.0 * overall_difficulty))) / 1000.0
 
 func ventana_100() -> float:
-	return maxf(0.0, (140.0 - 8.0 * overall_difficulty) / 1000.0)
+	return float(maxi(0, floori(140.0 - 8.0 * overall_difficulty))) / 1000.0
 
 func ventana_50() -> float:
-	return maxf(0.0, (200.0 - 10.0 * overall_difficulty) / 1000.0)
+	return float(maxi(0, floori(200.0 - 10.0 * overall_difficulty))) / 1000.0
+
+func _tiempo_para_juicio_entrada() -> float:
+	if proveedor_tiempo_entrada.is_valid():
+		var tiempo_proporcionado: Variant = proveedor_tiempo_entrada.call()
+		if typeof(tiempo_proporcionado) == TYPE_FLOAT or typeof(tiempo_proporcionado) == TYPE_INT:
+			return float(tiempo_proporcionado)
+	return tiempo_actual
+
+static func error_en_ventana(error_segundos: float, ventana_segundos: float) -> bool:
+	var error_ms = roundi(absf(error_segundos) * 1000.0)
+	var ventana_ms = roundi(ventana_segundos * 1000.0)
+	return error_ms < ventana_ms
 
 static func calcular_rotaciones_spinner(duracion: float, od: float) -> float:
 	var dificultad = clampf(od, 0.0, 10.0)
@@ -91,7 +110,8 @@ static func calcular_rotaciones_spinner(duracion: float, od: float) -> float:
 		if dificultad <= 5.0
 		else lerpf(150.0, 225.0, (dificultad - 5.0) / 5.0)
 	)
-	return floorf(maxf(0.0, duracion) * rpm_requeridas / 60.0 + 0.0001)
+	var giros_requeridos = maxf(0.0, duracion) * rpm_requeridas / 60.0 + 0.5
+	return floorf(giros_requeridos * 2.0 + 0.0001) / 2.0
 
 var dedo_activo: int = -1
 var pos_dedo: Vector2 = Vector2.ZERO
@@ -104,7 +124,6 @@ var offset_y_cabeza: float = 0.0
 var opacidad_hidden: float = 1.0
 var trazo_slider: Sprite2D
 var _viewport_mascara_slider: SubViewport
-var _viewport_textura_slider: SubViewport
 var _material_mascara_slider: ShaderMaterial
 var col_slider_borde: Color = Color.WHITE
 var col_slider_relleno: Color = Color.BLACK
@@ -148,6 +167,9 @@ var _tex_hitcircle: Texture2D
 var _tex_hitcircleoverlay: Texture2D
 var _tex_approachcircle: Texture2D
 var _tex_sliderb: Texture2D
+var _frames_sliderb: Array[Texture2D] = []
+var _slider_ball_tint: bool = false
+var _tex_sliderscorepoint: Texture2D
 var _tex_sliderfollowcircle: Texture2D
 var _tex_reversearrow: Texture2D
 var _digitos_tex: Array = []
@@ -172,6 +194,9 @@ func _cachear_texturas_skin():
 	_tex_hitcircleoverlay = _tex_de(sm.obtener_textura("hitcircleoverlay"))
 	_tex_approachcircle = _tex_de(sm.obtener_textura("approachcircle"))
 	_tex_sliderb = _tex_de(sm.obtener_textura("sliderb"))
+	_frames_sliderb = sm.frames_sliderb.duplicate()
+	_slider_ball_tint = sm.skin_slider_ball_tint
+	_tex_sliderscorepoint = _tex_de(sm.obtener_textura("sliderscorepoint"))
 	_tex_sliderfollowcircle = _tex_de(sm.obtener_textura("sliderfollowcircle"))
 	_tex_reversearrow = _tex_de(sm.obtener_textura("reversearrow"))
 	if sm.es_skin_personalizada:
@@ -256,23 +281,6 @@ func _crear_trazo_slider() -> Sprite2D:
 			)
 		)
 
-	if _tex_sliderb != null:
-		_viewport_textura_slider = _crear_viewport_slider(tamano)
-		var contenedor_textura = Node2D.new()
-		_viewport_textura_slider.add_child(contenedor_textura)
-		var linea_textura = Line2D.new()
-		linea_textura.points = puntos_trazo
-		linea_textura.position = -limites.position
-		linea_textura.width = maxf(radio - ancho_borde, 0.5) * 2.0
-		linea_textura.antialiased = true
-		linea_textura.joint_mode = Line2D.LINE_JOINT_ROUND
-		linea_textura.begin_cap_mode = Line2D.LINE_CAP_ROUND
-		linea_textura.end_cap_mode = Line2D.LINE_CAP_ROUND
-		linea_textura.texture = _tex_sliderb
-		linea_textura.texture_mode = Line2D.LINE_TEXTURE_TILE
-		linea_textura.default_color = Color.WHITE
-		contenedor_textura.add_child(linea_textura)
-
 	var sprite = Sprite2D.new()
 	sprite.centered = false
 	sprite.position = limites.position
@@ -284,9 +292,6 @@ func _crear_trazo_slider() -> Sprite2D:
 	material.set_shader_parameter("slider_track_color", col_slider_relleno)
 	material.set_shader_parameter("track_alpha", 0.18)
 	material.set_shader_parameter("global_alpha", 0.0)
-	if _viewport_textura_slider != null:
-		material.set_shader_parameter("slider_body_texture", _viewport_textura_slider.get_texture())
-		material.set_shader_parameter("use_slider_body_texture", true)
 	_material_mascara_slider = material
 	sprite.material = material
 	return sprite
@@ -432,6 +437,20 @@ func _draw():
 		# que el slider terminara antes de tiempo y la cola puntuara mal.
 		var ciclo = prog_total * float(repeticiones)
 		var tramo = mini(int(floor(ciclo)), repeticiones - 1)
+		var alpha_tick := _calcular_opacidad_trazo(tiempo_actual)
+		for progreso_tick in tiempos_ticks_slider:
+			if int(floor(progreso_tick * repeticiones)) != tramo or progreso_tick < prog_total:
+				continue
+			var posicion_tick := obtener_posicion_slider_progreso(progreso_tick)
+			var radio_tick := radio * 0.16
+			if _tex_sliderscorepoint != null:
+				draw_texture_rect(
+					_tex_sliderscorepoint,
+					Rect2(posicion_tick - Vector2.ONE * radio_tick, Vector2.ONE * radio_tick * 2.0),
+					false, Color(1.0, 1.0, 1.0, alpha_tick)
+				)
+			else:
+				draw_circle(posicion_tick, radio_tick, Color(1.0, 1.0, 1.0, alpha_tick))
 
 		if tramo < repeticiones - 1:
 			var n = puntos_slider.size()
@@ -442,10 +461,17 @@ func _draw():
 				
 		if tiempo_actual >= tiempo_objetivo and duracion_slider > 0.0:
 			var pos_bola = obtener_posicion_slider_progreso(prog_total)
-			var alpha_slider := alpha_entrada * opacidad_hidden
+			var alpha_slider := alpha_entrada
 			if _tex_sliderb != null:
+				var tex_bola := _tex_sliderb
+				if _frames_sliderb.size() > 1:
+					var intervalo := maxf(1.0 / 60.0, 0.15 / maxf(velocidad_slider_osu, 0.0001) / 60.0)
+					var indice := int(floor((tiempo_actual - tiempo_objetivo) / intervalo)) % _frames_sliderb.size()
+					tex_bola = _frames_sliderb[indice]
 				var r_b = radio * (128.0 / 118.0) * 0.92
-				draw_texture_rect(_tex_sliderb, Rect2(pos_bola - Vector2(r_b, r_b), Vector2(r_b * 2.0, r_b * 2.0)), false, Color(1, 1, 1, alpha_slider))
+				var color_bola := color_combo if _slider_ball_tint else Color.WHITE
+				color_bola.a = alpha_slider
+				draw_texture_rect(tex_bola, Rect2(pos_bola - Vector2(r_b, r_b), Vector2(r_b * 2.0, r_b * 2.0)), false, color_bola)
 			else:
 				dibujar_circulo_suave(
 					pos_bola,
@@ -516,7 +542,7 @@ func dibujar_flecha_retorno(centro: Vector2, dir: Vector2):
 			_tex_reversearrow,
 			Rect2(-tam_ra * 0.5, -tam_ra * 0.5, tam_ra, tam_ra),
 			false,
-			Color(1, 1, 1, alpha_entrada * opacidad_hidden)
+			Color(1, 1, 1, _calcular_alpha_entrada(tiempo_actual, false))
 		)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		return
@@ -525,7 +551,7 @@ func dibujar_flecha_retorno(centro: Vector2, dir: Vector2):
 	var punta = centro + dir * (tam * 0.6)
 	var ala1 = centro - dir * (tam * 0.5) + perp * tam
 	var ala2 = centro - dir * (tam * 0.5) - perp * tam
-	draw_polyline(PackedVector2Array([ala1, punta, ala2]), Color(1, 1, 1, alpha_entrada), 3.5, true)
+	draw_polyline(PackedVector2Array([ala1, punta, ala2]), Color(1, 1, 1, _calcular_alpha_entrada(tiempo_actual, false)), 3.5, true)
 
 func obtener_posicion_en_slider(t: float) -> Vector2:
 	if puntos_slider.size() < 2:
@@ -557,12 +583,16 @@ func obtener_posicion_slider_progreso(progreso: float) -> Vector2:
 	return obtener_posicion_en_slider(t_local)
 
 func esta_presionando() -> bool:
+	if mod_relax:
+		return true
 	if dedo_activo != -1:
 		return true
+	var e = EntradaMgr.instancia
+	if e != null and e.reproduciendo_replay:
+		return e.presionando(jugador)
 	var sm = SkinManager.instancia
 	var tecla_1 = sm.tecla_juego_1 if sm != null else KEY_Z
 	var tecla_2 = sm.tecla_juego_2 if sm != null else KEY_X
-	var e = EntradaMgr.instancia
 	if e == null:
 		return Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or Input.is_key_pressed(tecla_1) or Input.is_key_pressed(tecla_2)
 	return e.presionando(jugador) or (
@@ -590,16 +620,16 @@ func _posicion_evento_en_canvas(posicion_evento: Vector2) -> Vector2:
 	return get_viewport().get_canvas_transform().affine_inverse() * posicion_evento
 
 func actualizar(t_musica: float):
-	var dt = max(0.0, t_musica - tiempo_actual)
+	var tiempo_anterior := tiempo_actual
+	var dt = max(0.0, t_musica - tiempo_anterior)
 	tiempo_actual = t_musica
 	opacidad_hidden = _calcular_opacidad_hidden(tiempo_actual)
-	var progreso = 1.0 - ((tiempo_objetivo - tiempo_actual) / max(tiempo_aparicion, 0.01))
-	alpha_entrada = clamp(progreso / 0.35, 0.0, 1.0)
+	alpha_entrada = _calcular_alpha_entrada(tiempo_actual, mod_hidden)
 	if trazo_slider != null:
-		var mostrar_trazo = alpha_entrada * opacidad_hidden > 0.01
+		var opacidad_slider := _calcular_opacidad_trazo(tiempo_actual)
+		var mostrar_trazo = opacidad_slider > 0.01
 		if trazo_slider.visible != mostrar_trazo:
 			trazo_slider.visible = mostrar_trazo
-		var opacidad_slider = alpha_entrada * opacidad_hidden
 		if not is_equal_approx(_opacidad_slider_aplicada, opacidad_slider):
 			_material_mascara_slider.set_shader_parameter("global_alpha", opacidad_slider)
 			_opacidad_slider_aplicada = opacidad_slider
@@ -612,15 +642,23 @@ func actualizar(t_musica: float):
 		if tiempo_actual >= tiempo_objetivo and not spinner_activado:
 			spinner_activado = true
 			spinner_iniciado.emit(self)
+		if mod_spinner_automatico:
+			var transcurrido := maxf(0.0, minf(tiempo_actual, tiempo_objetivo + duracion_spinner) - maxf(tiempo_anterior, tiempo_objetivo))
+			if transcurrido > 0.0:
+				velocidad_spinner_rpm = 286.48
+				_sumar_giros_spinner(transcurrido / maxf(velocidad_mapa, 0.01) * 286.48 / 60.0)
+			if tiempo_actual >= tiempo_objetivo + duracion_spinner and not spinner_completado:
+				spinner_completado = true
+				spinner_limpiado.emit()
 		if tiempo_actual >= tiempo_objetivo and tiempo_actual <= tiempo_objetivo + duracion_spinner:
-			if esta_presionando():
+			if not mod_spinner_automatico and esta_presionando():
 				var vec = obtener_puntero_global() - global_position
-				_registrar_angulo_spinner(vec.angle(), dt)
-			else:
+				_registrar_angulo_spinner(vec.angle(), dt / maxf(velocidad_mapa, 0.01))
+			elif not mod_spinner_automatico:
 				tiene_angulo_previo = false
 				velocidad_spinner_rpm = lerpf(velocidad_spinner_rpm, 0.0, clampf(dt * 10.0, 0.0, 1.0))
 		elif tiempo_actual > tiempo_objetivo + duracion_spinner:
-			if rotaciones_spinner_requeridas <= 0.0 or progreso_spinner >= rotaciones_spinner_requeridas:
+			if spinner_completado or rotaciones_spinner_requeridas <= 0.0 or progreso_spinner >= rotaciones_spinner_requeridas:
 				emit_signal("nota_resuelta", 300, "300", global_position, combo_antes_spinner, false)
 			elif progreso_spinner >= maxf(0.0, rotaciones_spinner_requeridas - 1.0):
 				emit_signal("nota_resuelta", 100, "100", global_position, combo_antes_spinner, false)
@@ -631,7 +669,11 @@ func actualizar(t_musica: float):
 			desvanecer_y_borrar()
 		return
 
-	if not cabeza_resuelta and tiempo_actual > tiempo_objetivo + ventana_50():
+	if (
+		not cabeza_resuelta
+		and tiempo_actual > tiempo_objetivo
+		and not error_en_ventana(tiempo_actual - tiempo_objetivo, ventana_50())
+	):
 		cabeza_resuelta = true
 		cabeza_acertada = false
 		if not es_slider:
@@ -654,20 +696,20 @@ func actualizar(t_musica: float):
 				t_local = 1.0 - t_local
 				
 			var pos_bola_global = global_position + obtener_posicion_en_slider(t_local)
-			var cerca_bola = obtener_puntero_global().distance_to(pos_bola_global) <= radio * 2.2
+			var puntero_global = obtener_puntero_global()
+			var presionando = esta_presionando()
+			var cerca_bola = puntero_global.distance_to(pos_bola_global) <= radio * 2.2
 			
-			if cabeza_acertada and esta_presionando() and cerca_bola:
+			if presionando and cerca_bola:
 				siguiendo_slider = true
 				tiempo_seguido += dt
 			else:
 				siguiendo_slider = false
 			
-			var puntero_global = obtener_puntero_global()
-			var presionando = esta_presionando()
 			while ticks_esperados < tiempos_ticks_slider.size() and prog_total >= tiempos_ticks_slider[ticks_esperados]:
 				var progreso_tick = tiempos_ticks_slider[ticks_esperados]
 				var pos_tick = global_position + obtener_posicion_slider_progreso(progreso_tick)
-				if cabeza_acertada and presionando and puntero_global.distance_to(pos_tick) <= radio * 2.2:
+				if presionando and puntero_global.distance_to(pos_tick) <= radio * 2.2:
 					ticks_otorgados += 1
 					ticks_tocados += 1
 					slider_tick.emit(pos_tick, self, false, false)
@@ -681,7 +723,7 @@ func actualizar(t_musica: float):
 				if prog_total < progreso_repeticion:
 					break
 				var pos_repeticion = global_position + obtener_posicion_slider_progreso(progreso_repeticion)
-				if cabeza_acertada and presionando and puntero_global.distance_to(pos_repeticion) <= radio * 2.2:
+				if presionando and puntero_global.distance_to(pos_repeticion) <= radio * 2.2:
 					repeticiones_tocadas += 1
 					slider_tick.emit(pos_repeticion, self, false, true)
 					slider_bonus.emit(30)
@@ -728,15 +770,48 @@ func actualizar(t_musica: float):
 func _calcular_opacidad_hidden(tiempo: float) -> float:
 	if not mod_hidden:
 		return 1.0
-	return clampf(
-		(tiempo_objetivo - tiempo) / DURACION_FADE_HIDDEN,
-		0.0,
-		1.0
-	)
+	var preempt := maxf(tiempo_aparicion, 0.01)
+	var inicio_fade := tiempo_objetivo - preempt + preempt * 0.4
+	return clampf(1.0 - (tiempo - inicio_fade) / (preempt * 0.3), 0.0, 1.0)
+
+func _calcular_alpha_entrada(tiempo: float, hidden: bool) -> float:
+	var preempt := maxf(tiempo_aparicion, 0.01)
+	var duracion := preempt * (0.4 if hidden else 2.0 / 3.0)
+	return clampf((tiempo - (tiempo_objetivo - preempt)) / duracion, 0.0, 1.0)
+
+func _calcular_opacidad_trazo(tiempo: float) -> float:
+	var entrada := _calcular_alpha_entrada(tiempo, false)
+	if not mod_hidden:
+		return entrada
+	var preempt := maxf(tiempo_aparicion, 0.01)
+	var inicio_fade := tiempo_objetivo - preempt / 3.0
+	var fin := tiempo_objetivo + maxf(duracion_slider, 0.0)
+	var restante := clampf((fin - tiempo) / maxf(fin - inicio_fade, 0.01), 0.0, 1.0)
+	return entrada * restante * restante
+
+func _bloqueada_por_nota_anterior(tiempo: float) -> bool:
+	var contenedor := get_parent()
+	if contenedor == null:
+		return false
+	for otra in contenedor.get_children():
+		if otra == self or otra.get_script() != get_script():
+			continue
+		if otra.jugador != jugador or otra.es_spinner or otra.cabeza_resuelta or otra.finalizado:
+			continue
+		if otra.tiempo_objetivo > tiempo_objetivo:
+			continue
+		if otra.tiempo_objetivo == tiempo_objetivo and otra.get_index() > get_index():
+			continue
+		var error_anterior: float = tiempo - otra.tiempo_objetivo
+		if error_anterior <= 0.0 or error_en_ventana(error_anterior, otra.ventana_50()):
+			return true
+	return false
 
 func _input(event):
 	if event is InputEventMouseMotion:
 		return
+	if registrar_entrada_replay.is_valid():
+		registrar_entrada_replay.call(event)
 	if event is InputEventMouseButton and event.device == InputEvent.DEVICE_ID_EMULATION:
 		return
 	if event is InputEventScreenDrag:
@@ -746,10 +821,14 @@ func _input(event):
 	var e = EntradaMgr.instancia
 	if e == null:
 		return
+	if e.reproduciendo_replay and not event.has_meta(EntradaMgr.META_EVENTO_REPLAY):
+		return
 	if event.has_meta(META_EVENTO_GOLPE_CONSUMIDO):
 		return
 	e.registrar_evento_visual(event)
 	if e.bloqueada:
+		return
+	if mod_relax:
 		return
 
 	var posicion_pantalla_toque := Vector2.ZERO
@@ -770,7 +849,7 @@ func _input(event):
 					return
 				posicion_pantalla_toque = e.posicion_dedo_cursor()
 	elif event is InputEventMouseButton:
-		posicion_pantalla_toque = event.position
+		posicion_pantalla_toque = e.posicion(jugador) if e.cursor_automatico_activo else event.position
 	
 	if event is InputEventScreenTouch or event is InputEventMouseButton:
 		var presionado = event.pressed
@@ -812,7 +891,7 @@ func _input(event):
 		if e.jugador_de_punto(event.position) != jugador:
 			return
 		toco = true
-		pos_toque = _posicion_evento_en_canvas(event.position)
+		pos_toque = _posicion_evento_en_canvas(posicion_pantalla_toque)
 		indice_dedo = -1
 	elif event is InputEventScreenTouch and event.pressed:
 		if e.jugador_de_puntero(event.index) != jugador:
@@ -830,35 +909,49 @@ func _input(event):
 			toco = true
 			pos_toque = _posicion_evento_en_canvas(e.posicion(jugador))
 			
-	if toco and pos_toque.distance_to(global_position) <= radio * 1.2:
-		# Juicio asimetrico como osu!stable: pulsar ANTES de la ventana de 50
-		# no cuenta como golpe (la nota sigue viva y puedes volver a intentarlo),
-		# pero pulsar TARDE hasta 50 ms extra si cuenta como 50.
-		var desfase = tiempo_actual - tiempo_objetivo
-		if desfase <= -ventana_50():
+	if toco and pos_toque.distance_to(global_position) <= radio:
+		# osu!stable redondea el error al milisegundo y trunca las ventanas por OD.
+		var tiempo_entrada := _tiempo_para_juicio_entrada()
+		var desfase = tiempo_entrada - tiempo_objetivo
+		if not error_en_ventana(desfase, ventana_50()):
 			return
-		if desfase >= ventana_50():
+		if _bloqueada_por_nota_anterior(tiempo_entrada):
 			return
-		var diferencia = absf(desfase)
 		event.set_meta(META_EVENTO_GOLPE_CONSUMIDO, true)
-		cabeza_resuelta = true
-		cabeza_acertada = true
-		if indice_dedo != -1:
-			dedo_activo = indice_dedo
-			pos_dedo = pos_toque
 		get_viewport().set_input_as_handled()
-		if es_slider:
-			siguiendo_slider = true
-			combo_antes_slider = -1
-			slider_tick.emit(global_position, self, true, false)
+		_resolver_golpe(desfase, pos_toque, indice_dedo)
+
+func intentar_golpe_relax(tiempo: float) -> void:
+	if not mod_relax or cabeza_resuelta or es_spinner or finalizado:
+		return
+	var desfase := tiempo - tiempo_objetivo
+	var pos_toque := obtener_puntero_global()
+	if desfase < -0.012 or not error_en_ventana(desfase, ventana_50()):
+		return
+	if pos_toque.distance_to(global_position) > radio or _bloqueada_por_nota_anterior(tiempo):
+		return
+	_resolver_golpe(desfase, pos_toque, -1)
+
+func _resolver_golpe(desfase: float, pos_toque: Vector2, indice_dedo: int) -> void:
+	var diferencia_ms := roundi(absf(desfase) * 1000.0)
+	cabeza_resuelta = true
+	cabeza_acertada = true
+	desfase_golpe.emit(desfase * 1000.0)
+	if indice_dedo != -1:
+		dedo_activo = indice_dedo
+		pos_dedo = pos_toque
+	if es_slider:
+		siguiendo_slider = true
+		combo_antes_slider = -1
+		slider_tick.emit(global_position, self, true, false)
+	else:
+		if diferencia_ms < roundi(ventana_300() * 1000.0):
+			emit_signal("nota_resuelta", 300, "300", global_position, -1, false)
+		elif diferencia_ms < roundi(ventana_100() * 1000.0):
+			emit_signal("nota_resuelta", 100, "100", global_position, -1, false)
 		else:
-			if diferencia < ventana_300():
-				emit_signal("nota_resuelta", 300, "300", global_position, -1, false)
-			elif diferencia < ventana_100():
-				emit_signal("nota_resuelta", 100, "100", global_position, -1, false)
-			else:
-				emit_signal("nota_resuelta", 50, "50", global_position, -1, false)
-		animar_cabeza_acierto()
+			emit_signal("nota_resuelta", 50, "50", global_position, -1, false)
+	animar_cabeza_acierto()
 
 func _registrar_angulo_spinner(angulo: float, delta_tiempo: float) -> void:
 	if tiene_angulo_previo:
@@ -868,20 +961,23 @@ func _registrar_angulo_spinner(angulo: float, delta_tiempo: float) -> void:
 		var giro_aceptado = minf(diferencia, giro_maximo)
 		var velocidad_actual_rpm = giro_aceptado / dt_seguro * 60.0 / TAU
 		velocidad_spinner_rpm = lerpf(velocidad_spinner_rpm, velocidad_actual_rpm, clampf(dt_seguro * 12.0, 0.0, 1.0))
-		progreso_spinner += giro_aceptado / TAU
-		var giros_completos = int(floor(progreso_spinner + 0.000001))
-		while giros_spinner_bonificados < giros_completos:
-			giros_spinner_bonificados += 1
-			var giros_para_bono = int(ceil(rotaciones_spinner_requeridas)) + 2
-			var bono = 1000 if giros_spinner_bonificados >= giros_para_bono else 100
-			if bono >= 1000:
-				puntuacion_bonus_extra_spinner += bono
-			spinner_bonus.emit(bono)
-		if not spinner_completado and (rotaciones_spinner_requeridas <= 0.0 or progreso_spinner >= rotaciones_spinner_requeridas):
-			spinner_completado = true
-			spinner_limpiado.emit()
+		_sumar_giros_spinner(giro_aceptado / TAU)
 	angulo_anterior = angulo
 	tiene_angulo_previo = true
+
+func _sumar_giros_spinner(giros: float) -> void:
+	progreso_spinner += giros
+	var giros_completos := int(floor(progreso_spinner + 0.000001))
+	while giros_spinner_bonificados < giros_completos:
+		giros_spinner_bonificados += 1
+		var giros_para_bono := int(ceil(rotaciones_spinner_requeridas)) + 2
+		var bono := 1000 if giros_spinner_bonificados >= giros_para_bono else 100
+		if bono >= 1000:
+			puntuacion_bonus_extra_spinner += bono
+		spinner_bonus.emit(bono)
+	if not spinner_completado and (rotaciones_spinner_requeridas <= 0.0 or progreso_spinner >= rotaciones_spinner_requeridas):
+		spinner_completado = true
+		spinner_limpiado.emit()
 
 func _texto_indicador_bono_spinner() -> String:
 	return "+%d" % puntuacion_bonus_extra_spinner if puntuacion_bonus_extra_spinner > 0 else ""

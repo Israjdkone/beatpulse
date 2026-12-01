@@ -22,15 +22,32 @@ signal salas_publicas_cambiadas(salas: Array)
 signal ranking_global_recibido(clave_mapa: String, entradas: Array, puesto_local: int, puntuacion_local: int)
 signal ranking_global_actualizado(clave_mapa: String, puesto: int, puntuacion: int)
 signal error_ranking_global(clave_mapa: String, mensaje: String)
+signal ranking_general_recibido(entradas: Array, puesto_local: int, puntuacion_local: int, mapas_locales: int)
+signal error_ranking_general(mensaje: String)
+signal presencia_cambiada(usuarios: Array)
+signal error_presencia(mensaje: String)
+signal mensaje_sala(id: int, nombre: String, texto: String)
+signal cuenta_cambiada(nombre: String, mensaje: String)
+signal replay_respuesta(tipo: String, datos: Dictionary)
+signal error_replay(mensaje: String)
 
 const PUERTO_DEFECTO: int = 27015
 const PUERTO_WEBSOCKET_DEFECTO: int = 27016
 const MAX_JUGADORES: int = 8
-const VERSION_PROTOCOLO: int = 5
+const VERSION_PROTOCOLO: int = 6
 const INTERVALO_LATIDO: float = 0.5
 const TIMEOUT_SEG: float = 6.0
 const MAX_PAYLOAD: int = 1 << 20
 const CABECERA: int = 8
+const MAX_LOBBY_MESSAGE_BYTES: int = 8 << 20
+const MAX_ENTRADAS_RANKING: int = 10
+const MAX_PRESENCIA_ENTRADAS: int = 32
+const MAX_CHAT_CARACTERES: int = 256
+const MAX_FOTO_BYTES: int = 256 << 10
+const MAX_FOTO_BASE64: int = 349528
+const MAX_FOTO_DIMENSION: int = 512
+const INTERVALO_SINCRONIZAR_PERFIL: float = 2.0
+const INTERVALO_REINTENTO_LOBBY: float = 5.0
 const ENDPOINT_SALAS_PUBLICAS: String = "wss://juego.lecthorium.com/lobby"
 const ENDPOINT_RELAY_PUBLICO: String = "wss://juego.lecthorium.com/sala"
 
@@ -39,11 +56,13 @@ enum Estado { DESCONECTADO, HOSTEANDO, CONECTANDO, CONECTADO }
 var estado: int = Estado.DESCONECTADO
 var es_host: bool = false
 var nombre_local: String = "Jugador"
-## Foto de perfil local codificada en base64 (PNG 128x128) o "" si no hay.
+## Foto de perfil local codificada en base64 (PNG, hasta 512x512) o "" si no hay.
 var foto_local: String = ""
+var id_perfil_local: String = ""
 var error_ultimo: String = ""
 var jugadores: Dictionary = {}
 var mapa_actual: Dictionary = {}
+var presencias_online: Array = []
 var _listos: Dictionary = {}
 var _esperando_listos: bool = false
 var _tiempo_espera_listos: float = 0.0
@@ -61,6 +80,8 @@ var _buf_cli: PackedByteArray = PackedByteArray()
 var _buf_por_id: Dictionary = {}
 var _ultimo_paquete: Dictionary = {}
 var _acum_latido: float = 0.0
+var _acum_sincronizar_perfil: float = 0.0
+var _acum_reintento_lobby: float = 0.0
 var _mi_id: int = 1
 var _siguiente_id: int = 2
 ## reloj_local + _desfase_reloj = reloj_host (en ms).
@@ -75,13 +96,32 @@ var _finalizados: Dictionary = {}
 var _lobby_ws: WebSocketPeer = null
 var _lobby_refresh_enviado: bool = false
 var _lobby_outbox: Array[Dictionary] = []
+var _puntajes_en_transito: Dictionary = {}
 var salas_publicas: Array = []
 var error_lobby: String = ""
+var _presencia_habilitada: bool = false
+var _presencia_estado: String = ""
+var _presencia_pendiente: bool = false
+var _presencia_salida_pendiente: bool = false
+var _perfil_online_pendiente: bool = false
 var _relay_host_mode: bool = false
 var _relay_create_sent: bool = false
 var _relay_join_room_id: String = ""
 var _relay_room_id: String = ""
 var _nombre_sala_publica: String = ""
+var cuenta_id: String = ""
+var cuenta_nombre: String = ""
+var _cuenta_token: String = ""
+var _cuenta_autenticada: bool = false
+var _cuenta_reanudacion_enviada: bool = false
+var _cuenta_solicitud_pendiente: bool = false
+var _cuenta_tiempo_espera: float = 0.0
+var _perfil_vinculado_cuenta: String = ""
+var _lobby_url: String = ""
+var _replay_solicitud_pendiente := false
+var _replay_tiempo_espera := 0.0
+var _foto_comprobada := ""
+var _foto_comprobada_valida := true
 
 
 func _ready() -> void:
@@ -96,6 +136,25 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
+	if _replay_solicitud_pendiente:
+		_replay_tiempo_espera -= delta
+		if _replay_tiempo_espera <= 0.0:
+			_replay_solicitud_pendiente = false
+			error_replay.emit("El servidor no respondió a la solicitud de replay.")
+			if _lobby_ws != null:
+				_lobby_ws.close()
+	if _cuenta_solicitud_pendiente or (_cuenta_reanudacion_enviada and not _cuenta_autenticada):
+		_cuenta_tiempo_espera -= delta
+		if _cuenta_tiempo_espera <= 0.0:
+			if _lobby_ws != null:
+				_lobby_ws.close()
+			_limpiar_cuenta()
+			cuenta_cambiada.emit("", "El servidor no respondió a la solicitud de cuenta. Inténtalo nuevamente.")
+	if _presencia_habilitada:
+		_acum_sincronizar_perfil += delta
+		if _acum_sincronizar_perfil >= INTERVALO_SINCRONIZAR_PERFIL:
+			_acum_sincronizar_perfil = 0.0
+			_sincronizar_perfil_activo()
 	if _relay_host_mode:
 		_poll_servidor_publico()
 	elif es_host:
@@ -103,8 +162,18 @@ func _process(delta: float) -> void:
 	else:
 		_poll_cliente()
 	_poll_lobby()
+	if _presencia_habilitada and _lobby_ws == null:
+		_acum_reintento_lobby += delta
+		if _acum_reintento_lobby >= INTERVALO_REINTENTO_LOBBY:
+			_acum_reintento_lobby = 0.0
+			_perfil_online_pendiente = true
+			_presencia_pendiente = true
+			solicitar_salones_publicos(_lobby_url if not _lobby_url.is_empty() else ENDPOINT_SALAS_PUBLICAS)
+	else:
+		_acum_reintento_lobby = 0.0
 
 	if estado == Estado.DESCONECTADO:
+		_actualizar_estado_presencia()
 		return
 
 	_acum_latido += delta
@@ -122,6 +191,7 @@ func _process(delta: float) -> void:
 		_tiempo_espera_listos -= delta
 		if _tiempo_espera_listos <= 0.0:
 			_cancelar_partida("Se agotó el tiempo esperando a que todos carguen el mapa.")
+	_actualizar_estado_presencia()
 
 
 func _todos_listos() -> bool:
@@ -145,6 +215,7 @@ func activo() -> bool:
 
 
 func hostear(puerto: int = PUERTO_DEFECTO, puerto_websocket: int = PUERTO_WEBSOCKET_DEFECTO) -> bool:
+	_sincronizar_perfil_activo()
 	desconectar()
 	_servidor = TCPServer.new()
 	var err := _servidor.listen(puerto, "*")
@@ -171,7 +242,7 @@ func hostear(puerto: int = PUERTO_DEFECTO, puerto_websocket: int = PUERTO_WEBSOC
 	error_ultimo = ""
 	jugadores.clear()
 	jugadores[1] = _nuevo_jugador(nombre_local, 1)
-	jugadores[1]["foto"] = foto_local
+	jugadores[1]["foto"] = _foto_local_validada()
 	estado = Estado.HOSTEANDO
 	estado_cambiado.emit()
 	jugadores_cambiados.emit()
@@ -182,6 +253,7 @@ func hostear_publico(
 	nombre_sala: String = "",
 	direccion_relay: String = ENDPOINT_RELAY_PUBLICO
 ) -> bool:
+	_sincronizar_perfil_activo()
 	desconectar()
 	_nombre_sala_publica = nombre_sala.strip_edges()
 	if _nombre_sala_publica.is_empty():
@@ -214,8 +286,9 @@ func solicitar_salones_publicos(direccion_directorio: String = ENDPOINT_SALAS_PU
 			_lobby_ws.send_text(JSON.stringify({"op": "refresh"}))
 		return
 	_lobby_ws = WebSocketPeer.new()
-	_lobby_ws.inbound_buffer_size = MAX_PAYLOAD + CABECERA
-	_lobby_ws.outbound_buffer_size = MAX_PAYLOAD + CABECERA
+	_lobby_url = direccion_directorio
+	_lobby_ws.inbound_buffer_size = MAX_LOBBY_MESSAGE_BYTES
+	_lobby_ws.outbound_buffer_size = MAX_LOBBY_MESSAGE_BYTES
 	_lobby_ws.max_queued_packets = 64
 	var err := _lobby_ws.connect_to_url(direccion_directorio)
 	if err != OK:
@@ -226,17 +299,164 @@ func solicitar_salones_publicos(direccion_directorio: String = ENDPOINT_SALAS_PU
 	_lobby_refresh_enviado = false
 	error_lobby = ""
 
+func iniciar_sesion_cuenta(nombre: String, clave: String, registrar: bool = false) -> bool:
+	if not cuenta_id.is_empty() or _cuenta_solicitud_pendiente:
+		cuenta_cambiada.emit(cuenta_nombre, "Cierra la sesión actual o espera a que termine la solicitud.")
+		return false
+	var url_segura := _lobby_url.begins_with("wss://")
+	var autoridad := _lobby_url.trim_prefix("ws://").get_slice("/", 0)
+	var puerto := ""
+	for host_local in ["127.0.0.1:", "localhost:", "[::1]:"]:
+		if _lobby_url.begins_with("ws://") and autoridad.begins_with(host_local):
+			puerto = autoridad.trim_prefix(host_local)
+			break
+	var local := puerto.is_valid_int() and int(puerto) > 0 and int(puerto) <= 65535
+	if not url_segura and not local:
+		cuenta_cambiada.emit(cuenta_nombre, "Las contraseñas solo se envían mediante WSS o al servidor local.")
+		return false
+	if _lobby_ws == null or _lobby_ws.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		cuenta_cambiada.emit(cuenta_nombre, "El servidor aún no está conectado. Inténtalo nuevamente.")
+		return false
+	if nombre.strip_edges().is_empty() or clave.length() < 10 or clave.length() > 128:
+		cuenta_cambiada.emit(cuenta_nombre, "Escribe un nombre y una contraseña de 10 a 128 caracteres.")
+		return false
+	var error := _lobby_ws.send_text(JSON.stringify({
+		"op": "account_register" if registrar else "account_login",
+		"username": nombre.strip_edges(),
+		"password": clave
+	}))
+	if error != OK:
+		cuenta_cambiada.emit(cuenta_nombre, "No se pudo enviar la solicitud de cuenta (error %d)." % error)
+		return false
+	_cuenta_solicitud_pendiente = true
+	_cuenta_tiempo_espera = 15.0
+	cuenta_cambiada.emit(cuenta_nombre, "Comprobando cuenta…")
+	return true
+
+
+func cerrar_sesion_cuenta() -> void:
+	if _lobby_ws != null and _lobby_ws.get_ready_state() == WebSocketPeer.STATE_OPEN and _cuenta_autenticada:
+		var error := _lobby_ws.send_text(JSON.stringify({"op": "account_logout"}))
+		if error != OK:
+			_lobby_ws.close()
+			_limpiar_cuenta()
+			cuenta_cambiada.emit("", "Se cerró la conexión porque no se pudo enviar la salida (error %d)." % error)
+			return
+	_limpiar_cuenta()
+	cuenta_cambiada.emit("", "Sesión cerrada.")
+
+
+func _limpiar_cuenta() -> void:
+	var solicitudes_restantes: Array[Dictionary] = []
+	for solicitud in _lobby_outbox:
+		if str(solicitud.get("command", {}).get("op", "")) == "leaderboard_submit":
+			error_ranking_global.emit(str(solicitud.get("map_key", "")), "La sesión terminó antes de enviar la puntuación.")
+		else:
+			solicitudes_restantes.append(solicitud)
+	_lobby_outbox = solicitudes_restantes
+	cuenta_id = ""
+	cuenta_nombre = ""
+	_cuenta_token = ""
+	_cuenta_autenticada = false
+	_cuenta_solicitud_pendiente = false
+	_cuenta_tiempo_espera = 0.0
+	_cuenta_reanudacion_enviada = false
+	_perfil_vinculado_cuenta = ""
+	_perfil_online_pendiente = false
+	_presencia_pendiente = false
+
+
+## Publica el perfil activo y mantiene presencia mientras este nodo siga vivo.
+## El estado se deriva automáticamente: menu, sala o jugando.
+func iniciar_presencia(
+	id_perfil: String = "",
+	direccion_directorio: String = ENDPOINT_SALAS_PUBLICAS
+) -> bool:
+	var id_limpio := id_perfil.strip_edges()
+	if id_limpio.is_empty():
+		id_limpio = _id_perfil_activo()
+	if id_limpio.is_empty() or id_limpio.length() > 128:
+		error_lobby = "El identificador del perfil no es válido."
+		error_presencia.emit(error_lobby)
+		return false
+	id_perfil_local = id_limpio
+	_sincronizar_perfil_activo()
+	_presencia_habilitada = true
+	_perfil_online_pendiente = true
+	_presencia_pendiente = true
+	solicitar_salones_publicos(direccion_directorio)
+	_actualizar_estado_presencia(true)
+	return _lobby_ws != null
+
+
+## Actualiza los datos visibles del perfil y comparte la foto PNG activa.
+func configurar_perfil_online(id_perfil: String, nombre: String, foto_base64: String) -> bool:
+	var id_limpio := id_perfil.strip_edges()
+	if id_limpio.is_empty() or id_limpio.length() > 128:
+		error_lobby = "El identificador del perfil no es válido."
+		error_presencia.emit(error_lobby)
+		return false
+	if not _perfil_vinculado_cuenta.is_empty() and _perfil_vinculado_cuenta != id_limpio:
+		cerrar_sesion_cuenta()
+	id_perfil_local = id_limpio
+	nombre_local = nombre.strip_edges() if not nombre.strip_edges().is_empty() else "Jugador"
+	foto_local = foto_base64 if _validar_foto_local(foto_base64) else ""
+	_perfil_online_pendiente = true
+	if _presencia_habilitada:
+		_presencia_pendiente = true
+		_actualizar_estado_presencia(true)
+		if _lobby_ws == null or _lobby_ws.get_ready_state() == WebSocketPeer.STATE_CLOSED:
+			solicitar_salones_publicos()
+		return _lobby_ws != null
+	return true
+
+
+func detener_presencia() -> void:
+	_presencia_habilitada = false
+	_presencia_pendiente = false
+	if _lobby_ws != null and _lobby_ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+		var error_envio := _lobby_ws.send_text(JSON.stringify({"op": "presence_leave"}))
+		_presencia_salida_pendiente = error_envio != OK
+	else:
+		_presencia_salida_pendiente = true
+
+
+func actualizar_presencia() -> void:
+	if not _presencia_habilitada:
+		return
+	_perfil_online_pendiente = true
+	_presencia_pendiente = true
+	_actualizar_estado_presencia(true)
+	if _lobby_ws == null or _lobby_ws.get_ready_state() == WebSocketPeer.STATE_CLOSED:
+		solicitar_salones_publicos()
+
 
 func solicitar_ranking_global(
 	clave_mapa: String,
 	id_jugador: String,
 	direccion_directorio: String = ENDPOINT_SALAS_PUBLICAS
 ) -> void:
+	_sincronizar_perfil_activo()
+	_registrar_perfil_para_lobby(id_jugador, direccion_directorio)
 	_encolar_comando_lobby({
 		"op": "leaderboard_get",
 		"map_key": clave_mapa,
-		"player_id": id_jugador
+		"player_id": cuenta_id if not cuenta_id.is_empty() else id_jugador
 	}, clave_mapa, direccion_directorio)
+
+
+## Solicita el ranking general, suma de los mejores scores de cada dificultad
+## guardados para el perfil. No es una métrica pp de osu!.
+func solicitar_ranking_general(
+	id_jugador: String,
+	direccion_directorio: String = ENDPOINT_SALAS_PUBLICAS
+) -> void:
+	_sincronizar_perfil_activo()
+	_registrar_perfil_para_lobby(id_jugador, direccion_directorio)
+	_encolar_comando_lobby({
+		"op": "leaderboard_general_get",
+		"player_id": cuenta_id if not cuenta_id.is_empty() else id_jugador
+	}, "", direccion_directorio)
 
 
 func enviar_puntaje_global(
@@ -246,17 +466,59 @@ func enviar_puntaje_global(
 	score: int,
 	accuracy: float,
 	max_combo: int,
-	direccion_directorio: String = ENDPOINT_SALAS_PUBLICAS
+	direccion_directorio: String = ENDPOINT_SALAS_PUBLICAS,
+	mods: Array = [],
+	replay: PackedByteArray = PackedByteArray(),
+	solo_replay: bool = false
 ) -> void:
-	_encolar_comando_lobby({
-		"op": "leaderboard_submit",
+	if cuenta_id.is_empty():
+		error_ranking_global.emit(clave_mapa, "Inicia sesión para publicar puntuaciones.")
+		return
+	_sincronizar_perfil_activo()
+	nombre_local = nombre_jugador
+	foto_local = _foto_local_validada()
+	_registrar_perfil_para_lobby(id_jugador, direccion_directorio)
+	var comando := {
+		"op": "replay_save" if solo_replay else "leaderboard_submit",
 		"map_key": clave_mapa,
-		"player_id": id_jugador,
-		"name": nombre_jugador,
+		"player_id": cuenta_id,
+		"name": cuenta_nombre,
+		"photo": _foto_local_validada(),
 		"score": score,
 		"accuracy": accuracy,
-		"max_combo": max_combo
-	}, clave_mapa, direccion_directorio)
+		"max_combo": max_combo,
+		"mods": mods
+	}
+	if not replay.is_empty():
+		comando["replay"] = Marshalls.raw_to_base64(replay)
+	_encolar_comando_lobby(comando, clave_mapa, direccion_directorio)
+
+
+func solicitar_replay(comando: Dictionary, clave_mapa: String) -> void:
+	if _replay_solicitud_pendiente:
+		error_replay.emit("Ya hay una solicitud de replay en curso.")
+		return
+	if clave_mapa.length() != 64:
+		error_replay.emit("Selecciona un mapa válido antes de solicitar una replay.")
+		return
+	if _lobby_outbox.size() >= 32:
+		error_replay.emit("Demasiadas solicitudes pendientes.")
+		return
+	_replay_solicitud_pendiente = true
+	_replay_tiempo_espera = 60.0
+	_encolar_comando_lobby(comando, clave_mapa, ENDPOINT_SALAS_PUBLICAS)
+	if _lobby_ws == null:
+		_replay_solicitud_pendiente = false
+		error_replay.emit(error_lobby if not error_lobby.is_empty() else "No se pudo conectar al servidor.")
+
+
+func _registrar_perfil_para_lobby(id_jugador: String, direccion_directorio: String) -> void:
+	var id_limpio := id_jugador.strip_edges()
+	if id_limpio.is_empty() or id_limpio.length() > 128:
+		return
+	id_perfil_local = id_limpio
+	if _lobby_ws == null or _lobby_ws.get_ready_state() == WebSocketPeer.STATE_CLOSED:
+		solicitar_salones_publicos(direccion_directorio)
 
 
 func _encolar_comando_lobby(
@@ -264,19 +526,24 @@ func _encolar_comando_lobby(
 	clave_mapa: String,
 	direccion_directorio: String
 ) -> void:
-	if clave_mapa.length() != 64:
+	var es_general := str(comando.get("op", "")) == "leaderboard_general_get"
+	if not es_general and clave_mapa.length() != 64:
 		error_ranking_global.emit(clave_mapa, "huella de mapa inválida")
 		return
 	if _lobby_outbox.size() >= 32:
-		error_ranking_global.emit(clave_mapa, "demasiadas solicitudes pendientes")
+		if es_general:
+			error_ranking_general.emit("Demasiadas solicitudes pendientes.")
+		else:
+			error_ranking_global.emit(clave_mapa, "demasiadas solicitudes pendientes")
 		return
 	if _lobby_ws == null or _lobby_ws.get_ready_state() == WebSocketPeer.STATE_CLOSED:
 		solicitar_salones_publicos(direccion_directorio)
 	if _lobby_ws == null:
-		error_ranking_global.emit(
-			clave_mapa,
-			error_lobby if not error_lobby.is_empty() else "no se pudo conectar al servidor"
-		)
+		var error_conexion := error_lobby if not error_lobby.is_empty() else "No se pudo conectar al servidor."
+		if es_general:
+			error_ranking_general.emit(error_conexion)
+		else:
+			error_ranking_global.emit(clave_mapa, error_conexion)
 		return
 	_lobby_outbox.append({"command": comando, "map_key": clave_mapa})
 
@@ -289,6 +556,7 @@ func unirse_sala_publica(
 		error_ultimo = "La sala seleccionada no tiene un identificador válido."
 		estado_cambiado.emit()
 		return false
+	_sincronizar_perfil_activo()
 	desconectar()
 	var err := _conectar_websocket(direccion_relay)
 	if err != OK:
@@ -356,6 +624,7 @@ func _parsear_endpoint(entrada: String, puerto_defecto: int) -> Dictionary:
 
 
 func unirse(direccion: String, puerto: int = PUERTO_DEFECTO) -> bool:
+	_sincronizar_perfil_activo()
 	desconectar()
 	var endpoint := _parsear_endpoint(direccion, puerto)
 	if not endpoint["valido"]:
@@ -468,6 +737,29 @@ func seleccionar_mapa(mapa: Dictionary) -> void:
 	mapa_actual = mapa.duplicate(true)
 	_actualizar_estado_sala_publica(partida_en_curso)
 
+func expulsar_jugador(id: int) -> bool:
+	if not es_host or not activo() or id <= 1 or not jugadores.has(id):
+		return false
+	if _relay_host_mode:
+		if _cliente_ws == null or _cliente_ws.get_ready_state() != WebSocketPeer.STATE_OPEN:
+			error_ultimo = "No se pudo expulsar al jugador: el relay está desconectado."
+			return false
+		var error := _cliente_ws.send_text(JSON.stringify({"op": "kick_player", "player_id": id}))
+		if error != OK:
+			error_ultimo = "No se pudo expulsar al jugador (error %d)." % error
+			return false
+	else:
+		_enviar_a(id, {"t": "error", "motivo": "El anfitrión te expulsó de la sala."})
+		_quitar(id)
+	return true
+
+
+func cancelar_partida_host() -> bool:
+	if not es_host or not activo() or not partida_en_curso:
+		return false
+	_cancelar_partida("El anfitrión canceló la partida.")
+	return true
+
 
 ## El host avisa a los clientes que preparen el mapa. Cuando todos confirman
 ## con "listo", se fija el instante de arranque y se lanza la cuenta atras.
@@ -563,17 +855,52 @@ func enviar_puntaje(score: int, combo: int, acc: float) -> void:
 func enviar_nombre() -> void:
 	if not activo():
 		return
+	_sincronizar_perfil_activo()
+	var foto := _foto_local_validada()
 	var j: Dictionary = jugadores.get(_mi_id, {})
 	if j.is_empty():
 		return
 	j["nombre"] = nombre_local
-	j["foto"] = foto_local
+	j["foto"] = foto
 	jugadores[_mi_id] = j
 	if es_host:
-		_enviar_todos({"t": "nombre", "id": _mi_id, "nombre": nombre_local, "foto": foto_local})
+		_enviar_todos({"t": "nombre", "id": _mi_id, "nombre": nombre_local, "foto": foto})
 		jugadores_cambiados.emit()
 	else:
-		_enviar_servidor({"t": "nombre", "nombre": nombre_local, "foto": foto_local})
+		_enviar_servidor({"t": "nombre", "nombre": nombre_local, "foto": foto})
+	_actualizar_perfil_y_presencia()
+
+func enviar_mensaje_sala(texto: String) -> bool:
+	var limpio := _validar_mensaje_sala(texto)
+	if limpio.is_empty() or estado not in [Estado.HOSTEANDO, Estado.CONECTADO] or not jugadores.has(_mi_id):
+		return false
+	if es_host:
+		_retransmitir_mensaje_sala(_mi_id, limpio)
+	else:
+		_enviar_servidor({"t": "chat", "texto": limpio})
+	return true
+
+
+func _validar_mensaje_sala(texto: String) -> String:
+	var limpio := texto.strip_edges()
+	if limpio.is_empty() or limpio.length() > MAX_CHAT_CARACTERES:
+		return ""
+	for posicion in range(limpio.length()):
+		var codigo := limpio.unicode_at(posicion)
+		if codigo < 32 or codigo == 127:
+			return ""
+	return limpio
+
+
+func _retransmitir_mensaje_sala(id: int, texto: String) -> void:
+	if not jugadores.has(id):
+		return
+	var limpio := _validar_mensaje_sala(texto)
+	if limpio.is_empty():
+		return
+	var nombre := str(jugadores[id].get("nombre", "Jugador"))
+	_enviar_todos({"t": "chat", "id": id, "texto": limpio})
+	mensaje_sala.emit(id, nombre, limpio)
 
 
 func finalizar_partida() -> void:
@@ -621,7 +948,12 @@ func _poll_servidor() -> void:
 			_buf_por_id[id] = PackedByteArray()
 			_ultimo_paquete[id] = Time.get_ticks_msec()
 			jugadores[id] = _nuevo_jugador("Jugador %d" % id, id)
-			_enviar_a(id, {"t": "bienvenida", "id": id, "version": VERSION_PROTOCOLO, "foto": foto_local})
+			_enviar_a(id, {
+				"t": "bienvenida",
+				"id": id,
+				"version": VERSION_PROTOCOLO,
+				"foto": _foto_local_validada()
+			})
 			_difundir_estado()
 			jugadores_cambiados.emit()
 
@@ -685,7 +1017,12 @@ func _poll_servidor() -> void:
 			continue
 		if not _ws_bienvenida_enviada.has(id):
 			_ws_bienvenida_enviada[id] = true
-			_enviar_a(id, {"t": "bienvenida", "id": id, "version": VERSION_PROTOCOLO, "foto": foto_local})
+			_enviar_a(id, {
+				"t": "bienvenida",
+				"id": id,
+				"version": VERSION_PROTOCOLO,
+				"foto": _foto_local_validada()
+			})
 			_difundir_estado()
 		while ws.get_available_packet_count() > 0:
 			var paquete := ws.get_packet()
@@ -735,7 +1072,7 @@ func _procesar_mensaje(id: int, msg: Dictionary) -> void:
 				return
 			var j: Dictionary = jugadores.get(id, _nuevo_jugador("Jugador %d" % id, id))
 			j["nombre"] = str(msg.get("nombre", "Jugador %d" % id))
-			j["foto"] = str(msg.get("foto", ""))
+			j["foto"] = _foto_base64_validada(str(msg.get("foto", "")))
 			jugadores[id] = j
 			_difundir_estado()
 			jugadores_cambiados.emit()
@@ -755,12 +1092,15 @@ func _procesar_mensaje(id: int, msg: Dictionary) -> void:
 			_finalizados[id] = true
 			if _todos_finalizados():
 				finalizar_partida()
+		"chat":
+			if typeof(msg.get("texto")) == TYPE_STRING:
+				_retransmitir_mensaje_sala(id, msg["texto"])
 		"nombre":
 			var j: Dictionary = jugadores.get(id, {})
 			if j.is_empty():
 				return
 			j["nombre"] = str(msg.get("nombre", j.get("nombre", "Jugador")))
-			j["foto"] = str(msg.get("foto", j.get("foto", "")))
+			j["foto"] = _foto_base64_validada(str(msg.get("foto", j.get("foto", ""))))
 			jugadores[id] = j
 			_enviar_todos({"t": "nombre", "id": id, "nombre": j["nombre"], "foto": j["foto"]})
 			jugadores_cambiados.emit()
@@ -794,7 +1134,7 @@ func _serializar_jugadores() -> Array:
 		arr.append({
 			"id": int(id),
 			"nombre": str(j["nombre"]),
-			"foto": str(j.get("foto", "")),
+			"foto": _foto_base64_validada(str(j.get("foto", ""))),
 			"score": int(j["score"]),
 			"combo": int(j["combo"]),
 			"acc": float(j["acc"])
@@ -819,7 +1159,12 @@ func _poll_cliente() -> void:
 			_cliente.set_no_delay(true)
 			estado = Estado.CONECTADO
 			_ultimo_paquete[0] = Time.get_ticks_msec()
-			_enviar_servidor({"t": "hola", "nombre": nombre_local, "foto": foto_local, "version": VERSION_PROTOCOLO})
+			_enviar_servidor({
+				"t": "hola",
+				"nombre": nombre_local,
+				"foto": _foto_local_validada(),
+				"version": VERSION_PROTOCOLO
+			})
 			estado_cambiado.emit()
 		elif st == StreamPeerTCP.STATUS_ERROR:
 			error_ultimo = "No se pudo conectar al host"
@@ -844,19 +1189,19 @@ func _poll_cliente() -> void:
 func _poll_cliente_websocket() -> void:
 	_cliente_ws.poll()
 	var estado_ws := _cliente_ws.get_ready_state()
-	if estado_ws == WebSocketPeer.STATE_CLOSED:
-		if estado != Estado.DESCONECTADO:
-			error_ultimo = "Se cerró la conexión WebSocket"
-			desconectar()
-		return
-	if estado_ws != WebSocketPeer.STATE_OPEN:
+	if estado_ws == WebSocketPeer.STATE_CONNECTING:
 		return
 
-	if estado == Estado.CONECTANDO:
+	if estado == Estado.CONECTANDO and estado_ws == WebSocketPeer.STATE_OPEN:
 		estado = Estado.CONECTADO
 		_ultimo_paquete[0] = Time.get_ticks_msec()
 		if _relay_join_room_id.is_empty():
-			_enviar_servidor({"t": "hola", "nombre": nombre_local, "foto": foto_local, "version": VERSION_PROTOCOLO})
+			_enviar_servidor({
+				"t": "hola",
+				"nombre": nombre_local,
+				"foto": _foto_local_validada(),
+				"version": VERSION_PROTOCOLO
+			})
 		else:
 			_cliente_ws.send_text(JSON.stringify({"op": "join_room", "room_id": _relay_join_room_id}))
 		estado_cambiado.emit()
@@ -880,6 +1225,10 @@ func _poll_cliente_websocket() -> void:
 					error_ultimo = "El anfitrión cerró la sala."
 					desconectar()
 					return
+				"room_kicked":
+					error_ultimo = str(control.get("reason", "El anfitrión te expulsó de la sala."))
+					desconectar()
+					return
 				_:
 					error_ultimo = "El relay envió un mensaje de control inesperado."
 					desconectar()
@@ -890,6 +1239,10 @@ func _poll_cliente_websocket() -> void:
 		_drenar(0, false)
 		if estado == Estado.DESCONECTADO:
 			return
+	if estado_ws == WebSocketPeer.STATE_CLOSED and estado != Estado.DESCONECTADO:
+		var motivo_cierre := _cliente_ws.get_close_reason().strip_edges()
+		error_ultimo = motivo_cierre.left(120) if not motivo_cierre.is_empty() else "Se cerró la conexión WebSocket"
+		desconectar()
 
 
 func _poll_servidor_publico() -> void:
@@ -937,7 +1290,7 @@ func _procesar_control_relay_host(control: Dictionary) -> void:
 			_siguiente_id = 2
 			jugadores.clear()
 			jugadores[1] = _nuevo_jugador(nombre_local, 1)
-			jugadores[1]["foto"] = foto_local
+			jugadores[1]["foto"] = _foto_local_validada()
 			estado = Estado.HOSTEANDO
 			error_ultimo = ""
 			_actualizar_estado_sala_publica(false)
@@ -954,7 +1307,7 @@ func _procesar_control_relay_host(control: Dictionary) -> void:
 				"t": "bienvenida",
 				"id": id,
 				"version": VERSION_PROTOCOLO,
-				"foto": foto_local
+				"foto": _foto_local_validada()
 			})
 			_difundir_estado()
 			jugadores_cambiados.emit()
@@ -978,12 +1331,29 @@ func _poll_lobby() -> void:
 		error_lobby = "Se perdió la conexión con el directorio de salas."
 		_lobby_ws = null
 		_lobby_refresh_enviado = false
+		_cuenta_autenticada = false
+		_cuenta_reanudacion_enviada = false
+		_cuenta_solicitud_pendiente = false
+		if _replay_solicitud_pendiente:
+			_replay_solicitud_pendiente = false
+			error_replay.emit("Se perdió la conexión antes de recibir la replay.")
 		for solicitud in _lobby_outbox:
-			error_ranking_global.emit(
-				str(solicitud.get("map_key", "")),
-				"se perdió la conexión con el servidor"
-			)
+			var operacion_pendiente := str(solicitud.get("command", {}).get("op", ""))
+			if operacion_pendiente.begins_with("replay_") and operacion_pendiente != "replay_save":
+				continue
+			if operacion_pendiente == "leaderboard_general_get":
+				error_ranking_general.emit("Se perdió la conexión con el servidor.")
+			else:
+				error_ranking_global.emit(
+					str(solicitud.get("map_key", "")),
+					"se perdió la conexión con el servidor"
+				)
 		_lobby_outbox.clear()
+		for clave in _puntajes_en_transito:
+			error_ranking_global.emit(str(clave), "Se perdió la conexión antes de confirmar el envío.")
+		_puntajes_en_transito.clear()
+		presencias_online.clear()
+		presencia_cambiada.emit([])
 		salas_publicas.clear()
 		salas_publicas_cambiadas.emit([])
 		return
@@ -992,14 +1362,62 @@ func _poll_lobby() -> void:
 	if not _lobby_refresh_enviado:
 		_lobby_refresh_enviado = true
 		_lobby_ws.send_text(JSON.stringify({"op": "refresh"}))
+	if not _cuenta_token.is_empty() and not _cuenta_autenticada and not _cuenta_reanudacion_enviada:
+		var error_sesion := _lobby_ws.send_text(JSON.stringify({"op": "account_resume", "token": _cuenta_token}))
+		if error_sesion != OK:
+			error_lobby = "No se pudo reanudar la sesión (error %d)." % error_sesion
+			cuenta_cambiada.emit(cuenta_nombre, error_lobby)
+		else:
+			_cuenta_reanudacion_enviada = true
+			_cuenta_tiempo_espera = 15.0
+	if _presencia_salida_pendiente:
+		if _lobby_ws.send_text(JSON.stringify({"op": "presence_leave"})) == OK:
+			_presencia_salida_pendiente = false
+	if _perfil_online_pendiente and _cuenta_autenticada:
+		var error_perfil := _lobby_ws.send_text(JSON.stringify({
+			"op": "profile_update",
+			"profile_id": id_perfil_local,
+			"name": nombre_local,
+			"photo": _foto_local_validada()
+		}))
+		if error_perfil == OK:
+			_perfil_online_pendiente = false
+		else:
+			error_lobby = "No se pudo enviar el perfil online (error %d)." % error_perfil
+			error_presencia.emit(error_lobby)
+	if _presencia_pendiente and _presencia_habilitada and _cuenta_autenticada:
+		var error_presencia_envio := _lobby_ws.send_text(JSON.stringify({
+			"op": "presence_update",
+			"profile_id": id_perfil_local,
+			"name": nombre_local,
+			"photo": _foto_local_validada(),
+			"status": _presencia_estado if not _presencia_estado.is_empty() else "menu"
+		}))
+		if error_presencia_envio == OK:
+			_presencia_pendiente = false
+		else:
+			error_lobby = "No se pudo actualizar la presencia (error %d)." % error_presencia_envio
+			error_presencia.emit(error_lobby)
 	while not _lobby_outbox.is_empty():
+		if str(_lobby_outbox[0].get("command", {}).get("op", "")) in ["leaderboard_submit", "replay_save"] and not _cuenta_autenticada:
+			break
 		var solicitud: Dictionary = _lobby_outbox.pop_front()
 		var err := _lobby_ws.send_text(JSON.stringify(solicitud.get("command", {})))
+		if err == OK and str(solicitud.get("command", {}).get("op", "")) in ["leaderboard_submit", "replay_save"]:
+			var clave_enviada := str(solicitud.get("map_key", ""))
+			_puntajes_en_transito[clave_enviada] = int(_puntajes_en_transito.get(clave_enviada, 0)) + 1
 		if err != OK:
-			error_ranking_global.emit(
-				str(solicitud.get("map_key", "")),
-				"No se pudo enviar la solicitud (error %d)" % err
-			)
+			var operacion_fallida := str(solicitud.get("command", {}).get("op", ""))
+			if operacion_fallida.begins_with("replay_") and operacion_fallida != "replay_save":
+				_replay_solicitud_pendiente = false
+				error_replay.emit("No se pudo enviar la solicitud (error %d)." % err)
+			elif operacion_fallida == "leaderboard_general_get":
+				error_ranking_general.emit("No se pudo enviar la solicitud (error %d)." % err)
+			else:
+				error_ranking_global.emit(
+					str(solicitud.get("map_key", "")),
+					"No se pudo enviar la solicitud (error %d)" % err
+				)
 	while _lobby_ws.get_available_packet_count() > 0:
 		var paquete := _lobby_ws.get_packet()
 		if not _lobby_ws.was_string_packet():
@@ -1008,6 +1426,46 @@ func _poll_lobby() -> void:
 		if typeof(mensaje) != TYPE_DICTIONARY:
 			continue
 		match str(mensaje.get("op", "")):
+			"replay_data", "replay_list", "replay_imported", "replay_exported":
+				_replay_solicitud_pendiente = false
+				replay_respuesta.emit(str(mensaje["op"]), mensaje)
+			"replay_saved":
+				_confirmar_puntaje_en_transito(str(mensaje.get("map_key", "")))
+				replay_respuesta.emit("replay_saved", mensaje)
+			"replay_error":
+				_replay_solicitud_pendiente = false
+				error_replay.emit(str(mensaje.get("reason", "No se pudo procesar la replay.")))
+			"account_authenticated":
+				cuenta_id = str(mensaje.get("account_id", ""))
+				cuenta_nombre = str(mensaje.get("username", ""))
+				_cuenta_token = str(mensaje.get("token", ""))
+				_cuenta_autenticada = not cuenta_id.is_empty() and not _cuenta_token.is_empty()
+				_cuenta_solicitud_pendiente = false
+				_cuenta_tiempo_espera = 0.0
+				_perfil_vinculado_cuenta = id_perfil_local
+				_perfil_online_pendiente = _cuenta_autenticada
+				_presencia_pendiente = _cuenta_autenticada and _presencia_habilitada
+				cuenta_cambiada.emit(cuenta_nombre, "Sesión iniciada." if _cuenta_autenticada else "Respuesta de cuenta inválida.")
+			"account_error":
+				var razon := str(mensaje.get("reason", "No se pudo iniciar sesión."))
+				if not _cuenta_autenticada and _cuenta_reanudacion_enviada:
+					_limpiar_cuenta()
+				_cuenta_solicitud_pendiente = false
+				cuenta_cambiada.emit(cuenta_nombre, razon)
+			"account_expired":
+				var razon := str(mensaje.get("reason", "La sesión ha vencido."))
+				_limpiar_cuenta()
+				cuenta_cambiada.emit("", razon)
+			"lobby_error":
+				if _cuenta_solicitud_pendiente:
+					_cuenta_solicitud_pendiente = false
+					cuenta_cambiada.emit(cuenta_nombre, str(mensaje.get("reason", "El servidor rechazó la solicitud.")))
+				elif _cuenta_reanudacion_enviada and not _cuenta_autenticada:
+					_limpiar_cuenta()
+					cuenta_cambiada.emit("", "El servidor no pudo reanudar la sesión.")
+				elif _replay_solicitud_pendiente:
+					_replay_solicitud_pendiente = false
+					error_replay.emit(str(mensaje.get("reason", "El servidor rechazó la solicitud.")))
 			"rooms":
 				var recibidas: Array = []
 				for sala in mensaje.get("rooms", []):
@@ -1019,25 +1477,88 @@ func _poll_lobby() -> void:
 			"leaderboard":
 				var entradas: Array = []
 				for entrada in mensaje.get("entries", []):
+					if entradas.size() >= MAX_ENTRADAS_RANKING:
+						break
 					if typeof(entrada) == TYPE_DICTIONARY:
-						entradas.append(entrada)
+						var entrada_mapa_limpia: Dictionary = entrada.duplicate(true)
+						entrada_mapa_limpia["photo"] = _foto_base64_validada(
+							str(entrada_mapa_limpia.get("photo", ""))
+						)
+						entradas.append(entrada_mapa_limpia)
 				ranking_global_recibido.emit(
 					str(mensaje.get("map_key", "")),
 					entradas,
 					int(mensaje.get("player_rank", 0)),
 					int(mensaje.get("player_score", 0))
 				)
+			"leaderboard_general":
+				var entradas_generales: Array = []
+				for entrada in mensaje.get("entries", []):
+					if entradas_generales.size() >= MAX_ENTRADAS_RANKING:
+						break
+					if typeof(entrada) == TYPE_DICTIONARY:
+						var entrada_general_limpia: Dictionary = entrada.duplicate(true)
+						entrada_general_limpia["photo"] = _foto_base64_validada(
+							str(entrada_general_limpia.get("photo", ""))
+						)
+						entradas_generales.append(entrada_general_limpia)
+				ranking_general_recibido.emit(
+					entradas_generales,
+					int(mensaje.get("player_rank", 0)),
+					int(mensaje.get("player_score", 0)),
+					int(mensaje.get("maps_played", 0))
+				)
 			"score_submitted":
+				_confirmar_puntaje_en_transito(str(mensaje.get("map_key", "")))
 				ranking_global_actualizado.emit(
 					str(mensaje.get("map_key", "")),
 					int(mensaje.get("rank", 0)),
 					int(mensaje.get("score", 0))
 				)
 			"leaderboard_error":
-				error_ranking_global.emit(
-					str(mensaje.get("map_key", "")),
-					str(mensaje.get("reason", "solicitud rechazada"))
-				)
+				if str(mensaje.get("scope", "")) == "submit":
+					_confirmar_puntaje_en_transito(str(mensaje.get("map_key", "")))
+				if str(mensaje.get("scope", "")) == "general":
+					error_ranking_general.emit(str(mensaje.get("reason", "Solicitud rechazada.")))
+				else:
+					error_ranking_global.emit(
+						str(mensaje.get("map_key", "")),
+						str(mensaje.get("reason", "solicitud rechazada"))
+					)
+			"presence":
+				var usuarios: Array = []
+				for usuario in mensaje.get("users", []):
+					if usuarios.size() >= MAX_PRESENCIA_ENTRADAS:
+						break
+					if typeof(usuario) == TYPE_DICTIONARY:
+						var usuario_limpio: Dictionary = usuario.duplicate(true)
+						if (
+							str(usuario_limpio.get("profile_id", "")).length() > 128
+							or str(usuario_limpio.get("name", "")).length() > 24
+							or not (str(usuario_limpio.get("status", "")) in ["menu", "sala", "jugando"])
+						):
+							continue
+						usuario_limpio["photo"] = _foto_base64_validada(
+							str(usuario_limpio.get("photo", ""))
+						)
+						usuarios.append(usuario_limpio)
+				presencias_online = usuarios
+				presencia_cambiada.emit(presencias_online.duplicate(true))
+			"presence_error":
+				error_lobby = str(mensaje.get("reason", "Datos de presencia rechazados."))
+				error_presencia.emit(error_lobby)
+			"profile_error":
+				error_lobby = str(mensaje.get("reason", "Datos de perfil rechazados."))
+				error_presencia.emit(error_lobby)
+
+func _confirmar_puntaje_en_transito(clave: String) -> void:
+	if not _puntajes_en_transito.has(clave):
+		return
+	var restantes := int(_puntajes_en_transito[clave]) - 1
+	if restantes <= 0:
+		_puntajes_en_transito.erase(clave)
+	else:
+		_puntajes_en_transito[clave] = restantes
 
 
 func _actualizar_estado_sala_publica(en_partida: bool = false) -> void:
@@ -1068,7 +1589,7 @@ func _procesar_mensaje_cliente(msg: Dictionary) -> void:
 				error_ultimo = "Version incompatible del host"
 				desconectar()
 				return
-			var foto_host := str(msg.get("foto", ""))
+			var foto_host := _foto_base64_validada(str(msg.get("foto", "")))
 			if foto_host != "":
 				var jh: Dictionary = jugadores.get(1, _nuevo_jugador("Host", 1))
 				jh["foto"] = foto_host
@@ -1078,7 +1599,7 @@ func _procesar_mensaje_cliente(msg: Dictionary) -> void:
 				_enviar_servidor({
 					"t": "hola",
 					"nombre": nombre_local,
-					"foto": foto_local,
+					"foto": _foto_local_validada(),
 					"version": VERSION_PROTOCOLO
 				})
 		"error":
@@ -1091,7 +1612,7 @@ func _procesar_mensaje_cliente(msg: Dictionary) -> void:
 					continue
 				var jid := int(j.get("id", 0))
 				var e := _nuevo_jugador(str(j.get("nombre", "Jugador")), jid)
-				e["foto"] = str(j.get("foto", ""))
+				e["foto"] = _foto_base64_validada(str(j.get("foto", "")))
 				e["score"] = int(j.get("score", 0))
 				e["combo"] = int(j.get("combo", 0))
 				e["acc"] = float(j.get("acc", 0.0))
@@ -1115,9 +1636,15 @@ func _procesar_mensaje_cliente(msg: Dictionary) -> void:
 				jugadores[id] = _nuevo_jugador("Jugador %d" % id, id)
 			var j: Dictionary = jugadores[id]
 			j["nombre"] = str(msg.get("nombre", j.get("nombre", "Jugador")))
-			j["foto"] = str(msg.get("foto", j.get("foto", "")))
+			j["foto"] = _foto_base64_validada(str(msg.get("foto", j.get("foto", ""))))
 			jugadores[id] = j
 			jugadores_cambiados.emit()
+		"chat":
+			var id := int(msg.get("id", 0))
+			if jugadores.has(id) and typeof(msg.get("texto")) == TYPE_STRING:
+				var texto := _validar_mensaje_sala(msg["texto"])
+				if not texto.is_empty():
+					mensaje_sala.emit(id, str(jugadores[id].get("nombre", "Jugador")), texto)
 		"preparar":
 			mapa_actual = msg.get("mapa", {})
 			partida_en_curso = true
@@ -1321,6 +1848,156 @@ func _pedir_sync_reloj() -> void:
 
 func _nuevo_jugador(nombre: String, id: int = 0) -> Dictionary:
 	return {"id": id, "nombre": nombre, "foto": "", "score": 0, "combo": 0, "acc": 0.0}
+
+
+func _actualizar_estado_presencia(forzar: bool = false) -> void:
+	if not _presencia_habilitada:
+		return
+	var estado_nuevo := "menu"
+	if estado != Estado.DESCONECTADO:
+		estado_nuevo = "jugando" if partida_en_curso else "sala"
+	if forzar or estado_nuevo != _presencia_estado:
+		_presencia_estado = estado_nuevo
+		_presencia_pendiente = true
+
+
+func _actualizar_perfil_y_presencia() -> void:
+	if id_perfil_local.is_empty():
+		return
+	_perfil_online_pendiente = true
+	if _presencia_habilitada:
+		_presencia_pendiente = true
+		if _lobby_ws == null or _lobby_ws.get_ready_state() == WebSocketPeer.STATE_CLOSED:
+			solicitar_salones_publicos()
+
+
+func _manager_perfil_activo():
+	var padre := get_parent()
+	if padre == null:
+		return null
+	for propiedad: Dictionary in padre.get_property_list():
+		if str(propiedad.get("name", "")) == "perfil_manager":
+			var manager = padre.get("perfil_manager")
+			if (
+				manager != null
+				and is_instance_valid(manager)
+				and manager.has_method("foto_activa_base64")
+				and manager.has_method("nombre_activo")
+			):
+				return manager
+	return null
+
+
+func _id_perfil_activo() -> String:
+	var manager = _manager_perfil_activo()
+	return str(manager.get("id_activo")) if manager != null else ""
+
+
+func _sincronizar_perfil_activo() -> void:
+	var manager = _manager_perfil_activo()
+	if manager == null:
+		return
+	var perfil_id := str(manager.get("id_activo"))
+	var nombre := str(manager.call("nombre_activo"))
+	var foto := str(manager.call("foto_activa_base64", 128))
+	if not _validar_foto_local(foto):
+		foto = ""
+	if (
+		(not perfil_id.is_empty() and id_perfil_local != perfil_id)
+		or nombre_local != nombre
+		or foto_local != foto
+	):
+		if not perfil_id.is_empty() and perfil_id.length() <= 128:
+			id_perfil_local = perfil_id
+		nombre_local = nombre
+		foto_local = foto
+		_perfil_online_pendiente = true
+		if _presencia_habilitada:
+			_presencia_pendiente = true
+
+
+func _foto_local_validada() -> String:
+	if not _validar_foto_local(foto_local):
+		foto_local = ""
+	return foto_local
+
+func _validar_foto_local(foto: String) -> bool:
+	if foto != _foto_comprobada:
+		_foto_comprobada = foto
+		_foto_comprobada_valida = _foto_base64_valida(foto)
+	return _foto_comprobada_valida
+
+
+static func _foto_base64_valida(foto: String) -> bool:
+	if foto.is_empty():
+		return true
+	if foto.length() > MAX_FOTO_BASE64 or foto.length() % 4 != 0:
+		return false
+	var relleno := 0
+	var inicio_relleno := false
+	for indice in range(foto.length()):
+		var caracter := foto.unicode_at(indice)
+		if caracter == 61:
+			inicio_relleno = true
+			relleno += 1
+			if relleno > 2 or indice < foto.length() - 2:
+				return false
+		elif inicio_relleno:
+			return false
+		elif not (
+			(caracter >= 65 and caracter <= 90)
+			or (caracter >= 97 and caracter <= 122)
+			or (caracter >= 48 and caracter <= 57)
+			or caracter == 43
+			or caracter == 47
+		):
+			return false
+	var bytes := Marshalls.base64_to_raw(foto)
+	if (
+		bytes.is_empty()
+		or bytes.size() > MAX_FOTO_BYTES
+		or Marshalls.raw_to_base64(bytes) != foto
+	):
+		return false
+	if (
+		bytes.size() < 33
+		or bytes.slice(0, 8) != PackedByteArray([137, 80, 78, 71, 13, 10, 26, 10])
+		or _png_u32_be(bytes, 8) != 13
+		or bytes.slice(12, 16) != "IHDR".to_ascii_buffer()
+	):
+		return false
+	var ancho := _png_u32_be(bytes, 16)
+	var alto := _png_u32_be(bytes, 20)
+	if (
+		ancho <= 0
+		or alto <= 0
+		or ancho > MAX_FOTO_DIMENSION
+		or alto > MAX_FOTO_DIMENSION
+		or _png_u32_be(bytes, 29) != _crc32(bytes.slice(12, 29))
+	):
+		return false
+	var imagen := Image.new()
+	if imagen.load_png_from_buffer(bytes) != OK:
+		return false
+	return (
+		imagen.get_width() > 0
+		and imagen.get_height() > 0
+		and imagen.get_width() <= MAX_FOTO_DIMENSION
+		and imagen.get_height() <= MAX_FOTO_DIMENSION
+	)
+
+
+static func _png_u32_be(bytes: PackedByteArray, offset: int) -> int:
+	return (
+		(int(bytes[offset]) << 24)
+		| (int(bytes[offset + 1]) << 16)
+		| (int(bytes[offset + 2]) << 8)
+		| int(bytes[offset + 3])
+	)
+
+
+static func _foto_base64_validada(foto: String) -> String:
+	return foto if _foto_base64_valida(foto) else ""
 
 
 ## CRC32 (polinomio IEEE) sobre el payload, para descartar paquetes corruptos.

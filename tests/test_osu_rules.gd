@@ -4,6 +4,10 @@ const GameScript = preload("res://juego.gd")
 const PerfilScript = preload("res://perfil_manager.gd")
 const RankingScript = preload("res://ranking_manager.gd")
 
+class RankingTemporal extends RankingManager:
+	func guardar():
+		pass
+
 func _initialize():
 	call_deferred("_ejecutar")
 
@@ -53,6 +57,30 @@ func _ejecutar():
 		quit(1)
 		return
 
+	var ranking := RankingTemporal.new()
+	var registro := ranking.registrar_partida("Test", "Test", "Normal", 1000, 0.9876, 50, 1, 0, 0, 0, 10.0)
+	if not is_equal_approx(float(registro["accuracy"]), 0.9876):
+		push_error("La precisión guardada debe conservar dos decimales porcentuales")
+		ranking.free()
+		quit(1)
+		return
+	ranking.registrar_partida("Test", "Test", "Normal", 500, 1.0, 60, 1, 0, 0, 0, 10.0)
+	ranking.registrar_partida("Test", "Test", "Normal", 1000, 1.0, 60, 1, 0, 0, 0, 10.0)
+	var mejor: Array = ranking.obtener_ranking_mapa("Test", "Test", "Normal")
+	if mejor.size() != 1 or int(mejor[0]["score"]) != 1000 or int(mejor[0]["max_combo"]) != 50:
+		push_error("El ranking local debe conservar solo el récord superior, no empates o scores inferiores")
+		ranking.free()
+		quit(1)
+		return
+	ranking.registrar_partida("Test", "Test", "Normal", 1200, 0.9, 70, 1, 0, 0, 0, 10.0)
+	mejor = ranking.obtener_ranking_mapa("Test", "Test", "Normal")
+	if mejor.size() != 1 or int(mejor[0]["score"]) != 1200:
+		push_error("Un récord local superior debe sustituir al anterior")
+		ranking.free()
+		quit(1)
+		return
+	ranking.free()
+
 	var limites_combo: Array = [
 		{"combo_set_id": 0},
 		{"combo_set_id": 0},
@@ -100,6 +128,71 @@ func _ejecutar():
 		return
 	slider.queue_free()
 	await process_frame
+
+	var ruta_mapa := "user://reglas_slider.osz"
+	var zip := ZIPPacker.new()
+	if zip.open(ruta_mapa) != OK:
+		push_error("No se pudo crear el mapa de reglas")
+		quit(1)
+		return
+	zip.start_file("map.osu")
+	zip.write_file("""osu file format v14
+[Difficulty]
+CircleSize:4
+ApproachRate:5
+OverallDifficulty:5
+HPDrainRate:5
+SliderMultiplier:1
+SliderTickRate:1
+[TimingPoints]
+0,500,4,2,1,100,1,0
+2000,-50,4,2,1,100,0,0
+[HitObjects]
+100,100,500,1,0,0:0:0:0:
+100,100,1000,2,0,L|350:100,2,250
+100,100,1200,2,0,L|202:100,1,102
+100,100,1600,37,0,0:0:0:0:
+""".to_utf8_buffer())
+	zip.close_file()
+	zip.close()
+	var juego = load("res://juego.tscn").instantiate()
+	root.add_child(juego)
+	await process_frame
+	juego.set_process(false)
+	if not juego.cargar_mapa_desde_osz(ruta_mapa, "map.osu"):
+		push_error("No se pudo cargar el mapa de reglas: %s" % juego.error_carga_mapa)
+		quit(1)
+		return
+	var objetos: Array = juego.notas_pendientes
+	var ticks: PackedFloat32Array = objetos[1]["tiempos_ticks"]
+	if ticks.size() != 4:
+		push_error("El slider repetido debe tener cuatro ticks")
+		quit(1)
+		return
+	for i in range(4):
+		if absf(ticks[i] - [0.2, 0.4, 0.6, 0.8][i]) > 0.0001:
+			push_error("El tramo inverso debe usar ticks en las mismas posiciones del trayecto")
+			quit(1)
+			return
+	if not objetos[2]["tiempos_ticks"].is_empty():
+		push_error("No debe existir un tick a 10 ms o menos del final de un tramo")
+		quit(1)
+		return
+	if objetos[0]["combo"] != 1 or objetos[1]["combo"] != 2 or objetos[3]["combo"] != 1:
+		push_error("El primer combo debe empezar en 1 y reiniciarse en cada combo")
+		quit(1)
+		return
+	if objetos[3]["color"] != juego.colores_combo[3]:
+		push_error("El nuevo combo debe respetar los colores omitidos en el beatmap")
+		quit(1)
+		return
+	if juego.obtener_datos_timing([[0.0, 500.0], [2.0, -50.0]], 1.995)[1] != 1.0:
+		push_error("Un cambio de velocidad no debe adelantarse 10 ms")
+		quit(1)
+		return
+	juego.queue_free()
+	await process_frame
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(ruta_mapa))
 
 	var manager = PerfilScript.new()
 	var migrado: Dictionary = manager.call("_normalizar", {

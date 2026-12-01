@@ -384,7 +384,7 @@ func _ejecutar():
 		return
 
 	game.set("vida_actual", 100.0)
-	game.call("_aplicar_drenaje_pasivo", 10.0, 14.0)
+	game.call("_aplicar_drenaje_pasivo", 1.0, 14.0)
 	if not is_equal_approx(float(game.get("vida_actual")), 100.0):
 		push_error("El drenaje pasivo se aplicó durante un descanso largo")
 		quit(1)
@@ -405,9 +405,21 @@ func _ejecutar():
 		quit(1)
 		return
 	game.set("vida_actual", 100.0)
-	game.call("_aplicar_drenaje_pasivo", 1.0, 51.5)
+	game.call("_aplicar_drenaje_pasivo", 1.0, 52.5)
 	if not is_equal_approx(float(game.get("vida_actual")), 100.0):
 		push_error("La vida siguió drenando después de la última nota")
+		quit(1)
+		return
+
+	game.set("vida_actual", 100.0)
+	game.call("_aplicar_drenaje_pasivo", 1.0, 1.5)
+	if not is_equal_approx(float(game.get("vida_actual")), 100.0):
+		push_error("La vida no debe drenar antes del primer objeto")
+		quit(1)
+		return
+	var duracion_intervalo: float = game.call("_duracion_con_drenaje", 11.0, 18.0)
+	if not is_equal_approx(duracion_intervalo, 1.0):
+		push_error("La simulación debe conservar el drenaje antes de un descanso")
 		quit(1)
 		return
 

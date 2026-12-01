@@ -1,7 +1,7 @@
 extends SceneTree
 
 const NetScript = preload("res://net_manager.gd")
-const RELAY_URL := "ws://127.0.0.1:27016"
+var RELAY_URL := OS.get_environment("BEATPULSE_TEST_RELAY_URL") if OS.has_environment("BEATPULSE_TEST_RELAY_URL") else "ws://127.0.0.1:27016"
 
 func _initialize():
 	call_deferred("_run")
@@ -54,6 +54,21 @@ func _run():
 		quit(1)
 		return
 
+	var chat_host: Array = []
+	var chat_cliente: Array = []
+	host.mensaje_sala.connect(func(id: int, nombre: String, texto: String): chat_host.append([id, nombre, texto]))
+	client.mensaje_sala.connect(func(id: int, nombre: String, texto: String): chat_cliente.append([id, nombre, texto]))
+	client.enviar_mensaje_sala("Hola por relay")
+	host.enviar_mensaje_sala("Hola desde host")
+	for _i in range(120):
+		await process_frame
+		if chat_host.size() == 2 and chat_cliente.size() == 2:
+			break
+	if chat_host.size() != 2 or chat_cliente.size() != 2:
+		push_error("El chat no se retransmitió por la sala pública")
+		quit(1)
+		return
+
 	host.enviar_puntaje(1200, 5, 0.96)
 	client.enviar_puntaje(3400, 8, 0.98)
 	for _i in range(60):
@@ -84,6 +99,19 @@ func _run():
 
 	var clave_global := ("integration-%d" % Time.get_ticks_usec()).sha256_text()
 	var id_global := "integration-player-%d" % Time.get_ticks_usec()
+	var nombre_cuenta := "test%d" % Time.get_ticks_usec()
+	if not client.iniciar_sesion_cuenta(nombre_cuenta, "test-password-123", true):
+		push_error("No se pudo solicitar la cuenta de integración")
+		quit(1)
+		return
+	for _i in range(600):
+		await process_frame
+		if client._cuenta_autenticada:
+			break
+	if not client._cuenta_autenticada:
+		push_error("No se pudo registrar la cuenta de integración")
+		quit(1)
+		return
 	var recibidos: Array[Dictionary] = []
 	var actualizados: Array[Dictionary] = []
 	client.ranking_global_recibido.connect(func(
@@ -174,6 +202,20 @@ func _run():
 		return
 	juego_nombre.queue_free()
 	await process_frame
+
+	var id_cliente: int = client._mi_id
+	if client.expulsar_jugador(1) or not host.expulsar_jugador(id_cliente):
+		push_error("La expulsión debe estar reservada al anfitrión")
+		quit(1)
+		return
+	for _i in range(240):
+		await process_frame
+		if not host.jugadores.has(id_cliente) and client.estado == NetScript.Estado.DESCONECTADO:
+			break
+	if host.jugadores.has(id_cliente) or client.estado != NetScript.Estado.DESCONECTADO or not client.error_ultimo.contains("expulsó"):
+		push_error("El relay no expulsó al cliente o no informó el motivo: %s" % client.error_ultimo)
+		quit(1)
+		return
 
 	host.desconectar()
 	client.desconectar()

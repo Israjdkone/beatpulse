@@ -53,6 +53,7 @@ var es_skin_personalizada: bool = false
 var skin_cursor_rotar: bool = true
 var skin_cursor_expandir: bool = true
 var skin_cursor_centrado: bool = true
+var skin_slider_ball_tint: bool = false
 var hitcircle_prefix: String = "default"
 var hitcircle_overlap: int = -2
 
@@ -71,9 +72,17 @@ var color_song_select_inactive_text: Color = Color(0.72, 0.79, 0.9)
 
 # Cada entrada en texturas es {"tex": ImageTexture, "hd": bool} o null
 var texturas: Dictionary = {}
+var frames_sliderb: Array[Texture2D] = []
 var digitos_combo: Array = [] # Array de 10 entradas {"tex": ImageTexture, "hd": bool} o null
 var hitsound_normal: AudioStream = null
+var sonido_combo_roto: AudioStream = null
+var sonidos_nightcore: Dictionary = {}
 var failsound: AudioStream = null
+var menu_hit: AudioStream = null
+var menu_back: AudioStream = null
+var menu_expand: AudioStream = null
+var menu_difficulty: AudioStream = null
+var menu_confirm: AudioStream = null
 var _revision_carga_skin: int = 0
 
 func _enter_tree():
@@ -407,6 +416,7 @@ func _reiniciar_valores_default():
 	skin_cursor_rotar = true
 	skin_cursor_expandir = true
 	skin_cursor_centrado = true
+	skin_slider_ball_tint = false
 	hitcircle_prefix = "default"
 	hitcircle_overlap = -2
 	colores_combo = [
@@ -422,10 +432,18 @@ func _reiniciar_valores_default():
 	color_song_select_active_text = Color(0.92, 0.96, 1.0)
 	color_song_select_inactive_text = Color(0.72, 0.79, 0.9)
 	texturas.clear()
+	frames_sliderb.clear()
 	digitos_combo.clear()
 	digitos_combo.resize(10)
 	hitsound_normal = null
+	sonido_combo_roto = null
+	sonidos_nightcore.clear()
 	failsound = null
+	menu_hit = null
+	menu_back = null
+	menu_expand = null
+	menu_difficulty = null
+	menu_confirm = null
 
 func cargar_skin(nombre_skin: String, carga_progresiva: bool = false):
 	_revision_carga_skin += 1
@@ -465,7 +483,7 @@ func cargar_skin(nombre_skin: String, carga_progresiva: bool = false):
 	var claves_tex = [
 		"cursor", "cursortrail", "cursormiddle",
 		"hitcircle", "hitcircleoverlay", "approachcircle",
-		"sliderfollowcircle", "reversearrow",
+		"sliderfollowcircle", "sliderscorepoint", "reversearrow",
 		"spinner-circle", "spinner-approachcircle", "spinner-background",
 		"scorebar-bg", "scorebar-colour", "scorebar-marker",
 		"scorebar-ki", "scorebar-kidanger", "scorebar-kidanger2",
@@ -473,10 +491,21 @@ func cargar_skin(nombre_skin: String, carga_progresiva: bool = false):
 		"ranking-x", "ranking-xh", "ranking-s", "ranking-sh",
 		"ranking-a", "ranking-b", "ranking-c", "ranking-d",
 		"ranking-300", "ranking-300g", "ranking-300k", "ranking-100", "ranking-100k", "ranking-50", "ranking-miss",
-		"fail-background", "menu-background", "section-pass", "section-fail", "selection-pass", "selection-fail",
+		"fail-background", "menu-background", "songselect-top", "songselect-bottom", "menu-button-background",
+		"section-pass", "section-fail", "selection-pass", "selection-fail",
 		"pause-overlay", "pause-continue", "pause-retry", "pause-back",
 		"hit300", "hit300g", "hit300k", "hit100", "hit100k", "hit50", "hit0"
 	]
+	if not OS.has_feature("mobile"):
+		claves_tex.append_array([
+			"menu-back", "selection-mode", "selection-mods", "selection-options", "selection-random",
+			"selection-mod-easy", "selection-mod-hardrock", "selection-mod-nofail",
+			"selection-mod-suddendeath", "selection-mod-doubletime", "selection-mod-halftime",
+			"selection-mod-hidden", "selection-mod-flashlight", "selection-mod-perfect",
+			"selection-mod-nightcore", "selection-mod-relax", "selection-mod-relax2",
+			"selection-mod-spunout", "ranking-x-small", "ranking-s-small",
+			"ranking-a-small", "ranking-b-small", "ranking-c-small", "ranking-d-small"
+		])
 	for clave in claves_tex:
 		if carga_progresiva:
 			await get_tree().process_frame
@@ -494,8 +523,22 @@ func cargar_skin(nombre_skin: String, carga_progresiva: bool = false):
 			skin_carga_finalizada.emit(revision_carga)
 			return
 	var sliderb = _cargar_textura_skin(mapa_archivos, "sliderb0")
+	if sliderb != null:
+		frames_sliderb.append(sliderb["tex"])
+		for i in range(1, mapa_archivos.size()):
+			if carga_progresiva:
+				await get_tree().process_frame
+				if revision_carga != _revision_carga_skin:
+					skin_carga_finalizada.emit(revision_carga)
+					return
+			var frame_sliderb = _cargar_textura_skin(mapa_archivos, "sliderb%d" % i)
+			if frame_sliderb == null:
+				break
+			frames_sliderb.append(frame_sliderb["tex"])
 	if sliderb == null:
 		sliderb = _cargar_textura_skin(mapa_archivos, "sliderb")
+		if sliderb != null:
+			frames_sliderb.append(sliderb["tex"])
 	texturas["sliderb"] = sliderb
 	
 	for d in range(10):
@@ -513,9 +556,34 @@ func cargar_skin(nombre_skin: String, carga_progresiva: bool = false):
 		digitos_combo[d] = tex_d
 		
 	hitsound_normal = _cargar_audio_skin(mapa_archivos, "normal-hitnormal")
+	sonido_combo_roto = _cargar_audio_skin(mapa_archivos, "combobreak")
+	for sonido in ["kick", "clap", "finish", "hat"]:
+		var audio := _cargar_audio_skin(mapa_archivos, "nightcore-" + sonido)
+		if audio != null:
+			sonidos_nightcore[sonido] = audio
 	failsound = _cargar_audio_skin(mapa_archivos, "failsound")
 	if failsound == null:
 		failsound = _cargar_audio_skin(mapa_archivos, "failsound-soft")
+	menu_hit = _cargar_audio_skin_primero(
+		mapa_archivos,
+		["menuhit", "menu-hit"]
+	)
+	menu_back = _cargar_audio_skin_primero(
+		mapa_archivos,
+		["menuback", "menu-back", "menu-back-click", "back-button-click"]
+	)
+	menu_expand = _cargar_audio_skin_primero(
+		mapa_archivos,
+		["select-expand", "select-expand-click"]
+	)
+	menu_difficulty = _cargar_audio_skin_primero(
+		mapa_archivos,
+		["select-difficulty", "select-difficulty-click"]
+	)
+	menu_confirm = _cargar_audio_skin_primero(
+		mapa_archivos,
+		["click-short-confirm", "menuhit", "menu-hit"]
+	)
 	_finalizar_carga_skin(revision_carga)
 
 func cargar_skin_progresivamente(nombre_skin: String) -> void:
@@ -587,6 +655,8 @@ func _parsear_skin_ini(ruta_ini: String):
 				skin_cursor_expandir = int(valor) != 0
 			elif clave == "cursorcentre":
 				skin_cursor_centrado = int(valor) != 0
+			elif clave == "allowsliderballtint":
+				skin_slider_ball_tint = int(valor) != 0
 		elif seccion == "[colours]":
 			if clave.begins_with("combo") and clave.substr(5).is_valid_int():
 				var col = _parsear_color_rgb(valor)
@@ -719,6 +789,13 @@ func _cargar_audio_skin(mapa: Dictionary, nombre_base: String) -> AudioStream:
 				var mp3 = AudioStreamMP3.new()
 				mp3.data = bytes
 				return mp3
+	return null
+
+func _cargar_audio_skin_primero(mapa: Dictionary, nombres_base: Array) -> AudioStream:
+	for nombre_base in nombres_base:
+		var sonido := _cargar_audio_skin(mapa, str(nombre_base))
+		if sonido != null:
+			return sonido
 	return null
 
 func obtener_textura(clave: String):
