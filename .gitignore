@@ -3,6 +3,9 @@
 .copilot-azure/
 /android/
 /build/
+!/build/
+/build/*
+!/build/beatpulse-linux.x86_64
 *.mp3
 *.mp3.import
 
