@@ -22,6 +22,9 @@ con osu!stable o osu!lazer.
 - [Estado y limitaciones](#estado-y-limitaciones)
 - [Descargar y ejecutar](#descargar-y-ejecutar)
 - [Tecnología](#tecnología)
+- [Arquitectura](#arquitectura)
+- [Servicios externos](#servicios-externos)
+- [Privacidad y datos online](#privacidad-y-datos-online)
 - [Relay online](#relay-online)
 - [Contribuir y licencia](#contribuir-y-licencia)
 
@@ -97,17 +100,53 @@ Para ver el comienzo con más detalle, abre la captura del
 
 La pre-release para Linux es un ejecutable x86_64 con el PCK integrado:
 
-[Descargar Beatpulse Linux v0.1.0-preview](https://github.com/dmcisrael9-beep/beatpulse/releases/tag/v0.1.0-preview)
+[Descargar Beatpulse Linux v0.1.0-preview](https://github.com/Israjdkone/beatpulse/releases/tag/v0.1.0-preview)
 
-Desde la carpeta del proyecto:
+#### Ejecutar la build de Linux
 
 ```sh
 chmod +x build/beatpulse-linux.x86_64
 ./build/beatpulse-linux.x86_64
 ```
 
-Para ejecutar desde el código fuente, instala Godot 4.7 o compatible, abre
-`project.godot` y ejecuta la escena principal desde el editor.
+#### Ejecutar desde el código fuente
+
+1. Instala Godot **4.7.x** y clona el repositorio.
+2. Desde la carpeta raíz del proyecto, abre `project.godot` en Godot y ejecuta
+   el proyecto con **F6/F7** o desde la terminal:
+
+   ```sh
+   godot --path .
+   ```
+
+#### Exportar para Linux
+
+Instala las plantillas de exportación correspondientes a tu versión de Godot.
+El preset **Linux** está configurado para x86_64:
+
+```sh
+godot --headless --path . --export-release "Linux" "build/beatpulse-linux.x86_64"
+```
+
+#### Ejecutar pruebas
+
+Los scripts de Godot se ejecutan individualmente. Por ejemplo:
+
+```sh
+godot --headless --path . --script res://tests/test_mods.gd
+```
+
+Para las pruebas del relay Python, crea un entorno e instala sus dependencias:
+
+```sh
+python3 -m venv server/.venv
+server/.venv/bin/python -m pip install -r server/requirements.txt
+server/.venv/bin/python -m unittest discover -s server -p 'test_*.py'
+```
+
+La prueba `tests/test_multiplayer_public_relay.gd` necesita un relay aislado;
+consulta [server/README.md](server/README.md) antes de ejecutarla. No la apuntes
+al relay que usan otros jugadores.
 
 ## Tecnología
 
@@ -119,6 +158,72 @@ Para ejecutar desde el código fuente, instala Godot 4.7 o compatible, abre
 | Multijugador LAN | TCP con mensajes JSON enmarcados y CRC32 |
 | Relay público | Python, WebSockets y SQLite; conexión WSS |
 | Pruebas | Scripts Godot en `tests/` y pruebas Python en `server/` |
+
+## Arquitectura
+
+El proyecto tiene un cliente Godot y un relay Python opcional para las
+funciones online. El juego local no necesita que el relay esté disponible.
+
+| Parte | Responsabilidad |
+| --- | --- |
+| `project.godot`, `juego.tscn` y `juego.gd` | Configuración, escena principal, menús y flujo de juego |
+| `biblioteca_personal.gd` y `perfil_manager.gd` | Biblioteca local y perfiles |
+| `osu_oficial.gd` | Búsqueda, descarga e importación de beatmaps |
+| `net_manager.gd` | Multijugador LAN, conexión al relay, presencia y rankings |
+| `replay_beatpulse.gd` | Grabación y reproducción de partidas |
+| `server/relay.py` y `server/osr_codec.py` | Relay WebSocket, cuentas, salas, rankings y manejo de replays |
+| `server/leaderboard.sqlite3` | Base SQLite del relay; se crea localmente al iniciar el servicio |
+
+El cliente administra el gameplay y la biblioteca local. Para salas públicas,
+cuentas, presencia, rankings y replays en línea, se conecta al relay descrito
+en la siguiente sección.
+
+## Servicios externos
+
+- **Beatmaps:** las búsquedas comienzan en osu.direct y pueden continuar en
+  NeriNyan. Para descargas también se prueban los mirrors configurados,
+  incluidos catboy.best y beatconnect.io. La disponibilidad y las condiciones
+  de esos servicios dependen de sus operadores.
+- **Portadas:** se pueden solicitar imágenes a `assets.ppy.sh`.
+- **Relay online:** las funciones públicas se conectan por WSS al servidor
+  configurado por el proyecto. Es independiente de los proveedores de
+  beatmaps y puede no estar disponible.
+- **Videos de beatmaps:** FFmpeg es una herramienta local opcional; se usa
+  para convertir formatos de video que Godot no reproduce directamente.
+
+Al buscar o descargar mapas, el cliente realiza solicitudes a esos servicios;
+por tanto, las consultas de búsqueda y las solicitudes de descarga llegan al
+proveedor correspondiente. Sus políticas de privacidad y disponibilidad son
+ajenas a Beatpulse.
+
+## Privacidad y datos online
+
+Usa las funciones online solo si estás de acuerdo con transmitir información
+al relay. La conexión pública usa WSS, pero la información que se comparte
+puede ser visible para otros usuarios:
+
+- Al registrar o iniciar sesión, se envían el nombre de cuenta y la contraseña
+  al relay. El servidor guarda la contraseña derivada con scrypt, no como texto
+  plano, y usa un salt aleatorio. Aun así, usa una contraseña única y no
+  reutilices una contraseña importante.
+- El nombre de perfil y la foto pueden aparecer en la presencia online y en
+  las clasificaciones. Las salas y los mensajes de chat se comparten con sus
+  participantes; no envíes información privada.
+- Los perfiles, las puntuaciones, los datos de beatmap asociados y las replays
+  se guardan en la base SQLite del relay y pueden persistir entre reinicios.
+  Las puntuaciones no son una verificación oficial ni antitrampas.
+- **Mantener sesión iniciada** guarda un token local, no la contraseña. En
+  Linux ese token no está cifrado y otros programas ejecutados con el mismo
+  usuario podrían leerlo. No actives la opción en una cuenta compartida. Sin
+  esa opción, el token solo se mantiene en memoria del cliente. Cuando se
+  recuerda la sesión, el relay conserva el hash del token hasta que se cierre
+  la sesión o se inicie otra.
+- El multijugador LAN usa TCP sin cifrado. No lo uses en redes no confiables
+  para enviar información que quieras mantener privada.
+
+Puedes jugar localmente sin iniciar sesión ni conectarte al relay. Para más
+detalles técnicos sobre cuentas, retención y datos del servidor, consulta
+[server/README.md](server/README.md).
 
 ## Relay online
 
@@ -134,9 +239,20 @@ La configuración, el protocolo y las instrucciones del servidor están en
 ## Contribuir y licencia
 
 Se agradecen reportes de errores, sugerencias y pull requests para revisar el
-código, corregir reglas, mejorar rendimiento o ampliar el soporte. Incluye
-pasos para reproducir los problemas y, si aplica, el sistema operativo, mapa y
-mods utilizados.
+código, corregir reglas, mejorar rendimiento o ampliar el soporte. Para
+contribuir:
+
+1. Revisa si ya existe un
+   [reporte similar en Issues](https://github.com/Israjdkone/beatpulse/issues).
+2. Describe el problema o cambio propuesto y mantén los cambios enfocados.
+3. En los errores, incluye pasos para reproducirlos y, si aplica, versión de
+   Godot, sistema operativo, mapa y mods utilizados. No adjuntes credenciales,
+   tokens ni información privada.
+4. Abre un [pull request](https://github.com/Israjdkone/beatpulse/pulls) con
+   un resumen de los cambios y las pruebas que ejecutaste.
+
+Para recibir contribuciones de cualquier persona, el repositorio debe estar
+público en GitHub.
 
 El repositorio todavía no tiene un archivo de licencia. El código puede
 consultarse y estudiarse, pero no se debe asumir permiso para reutilizarlo o
