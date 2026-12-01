@@ -22,11 +22,20 @@ asumir permiso para redistribuir o reutilizar el código.
 ## Muestra
 
 El video muestra una partida completa con mods y su pantalla de resultados.
-Es un recorte de la grabación original a 720p y se publica **sin audio**.
+Es un recorte de la grabación original a 720p y se publica **sin audio** para
+no redistribuir la pista musical del beatmap sin autorización.
 
 [▶ Ver el gameplay completo (MP4)](media/gameplay-completo.mp4)
 
-![Gameplay de Beatpulse](media/gameplay.png)
+### Momentos clave
+
+![Configuración de pantalla y audio](media/configuracion.png)
+
+![Inicio de sesión de la cuenta online](media/inicio-sesion.png)
+
+![Primeros segundos del gameplay](media/primer-gameplay.png)
+
+![Gameplay con mods](media/gameplay.png)
 
 ### Más pantallas
 
@@ -61,6 +70,8 @@ Es un recorte de la grabación original a 720p y se publica **sin audio**.
 ## Compilación Linux
 
 La compilación Linux x86_64 incluida es un ejecutable con el PCK integrado:
+
+[Descargar la pre-release Linux v0.1.0-preview](https://github.com/dmcisrael9-beep/beatpulse/releases/tag/v0.1.0-preview).
 
 ```sh
 chmod +x build/beatpulse-linux.x86_64
