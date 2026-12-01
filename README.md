@@ -1,142 +1,141 @@
 # Beatpulse
 
-> Un cliente experimental de ritmo inspirado en osu!, creado con Godot para
-> explorar una experiencia de escritorio cómoda y ligera.
+> An experimental osu!-inspired rhythm game client built with Godot, exploring
+> a lightweight and comfortable desktop experience.
 
-Beatpulse está hecho en **GDScript con Godot 4.7** y actualmente implementa
-**osu!standard**. Es un proyecto personal desarrollado con ayuda de IA mediante
-GitHub Copilot Pro. La idea es explorar otra opción frente a osu!lazer y a
-ejecutar osu! mediante Wine, sin descalificar esos proyectos ni pretender
-reemplazarlos.
+Beatpulse is written in **GDScript with Godot 4.7** and currently supports
+**osu!standard**. This personal project was developed with the help of AI
+through GitHub Copilot Pro. It explores an alternative to osu!lazer and
+running osu! through Wine, without dismissing those projects or claiming to
+replace them.
 
-El código se publica para que la comunidad pueda leerlo, estudiarlo y proponer
-mejoras. El proyecto sigue en desarrollo y algunas reglas todavía no coinciden
-con osu!stable o osu!lazer.
+The source is shared so people can read, study, and improve it. Beatpulse is
+still in development, and some gameplay rules do not yet match osu!stable or
+osu!lazer.
 
-> Beatpulse no es un cliente oficial de osu! ni está afiliado con ppy.
+> Beatpulse is not an official osu! client and is not affiliated with ppy.
 
-## Contenido
+## Contents
 
-- [Demo y capturas](#demo-y-capturas)
-- [Qué es y qué incluye](#qué-es-y-qué-incluye)
-- [Estado y limitaciones](#estado-y-limitaciones)
-- [Descargar y ejecutar](#descargar-y-ejecutar)
-- [Tecnología](#tecnología)
-- [Arquitectura](#arquitectura)
-- [Servicios externos](#servicios-externos)
-- [Privacidad y datos online](#privacidad-y-datos-online)
-- [Relay online](#relay-online)
-- [Contribuir y licencia](#contribuir-y-licencia)
+- [Demo and screenshots](#demo-and-screenshots)
+- [Features](#features)
+- [Status and limitations](#status-and-limitations)
+- [Download and run](#download-and-run)
+- [Technology](#technology)
+- [Architecture](#architecture)
+- [External services](#external-services)
+- [Privacy and online data](#privacy-and-online-data)
+- [Public relay](#public-relay)
+- [Contributing and license](#contributing-and-license)
 
-## Demo y capturas
+## Demo and screenshots
 
-Los GIF muestran momentos breves del gameplay y se reproducen directamente en
-GitHub:
+These GIFs show short gameplay moments and play directly on GitHub:
 
-| Inicio de partida | Seguimiento de sliders | Tramo final |
+| Starting a map | Following sliders | Late gameplay |
 | --- | --- | --- |
-| <img src="media/gameplay-inicio.gif" alt="Primeros golpes" width="300"> | <img src="media/gameplay-sliders.gif" alt="Slider en gameplay" width="300"> | <img src="media/gameplay-tramo-final.gif" alt="Gameplay al final del mapa" width="300"> |
+| <img src="media/gameplay-inicio.gif" alt="Early gameplay" width="300"> | <img src="media/gameplay-sliders.gif" alt="Following a slider during gameplay" width="300"> | <img src="media/gameplay-tramo-final.gif" alt="Gameplay near the end of a map" width="300"> |
 
-El recorte completo dura 100 segundos, está en 720p e incluye la partida y los
-resultados. Se publica **sin audio** para no redistribuir la pista musical del
-beatmap sin autorización. Haz clic en la imagen para abrir el MP4:
+The full 720p clip is 100 seconds long and includes gameplay and the results
+screen. It is published **without audio** to avoid redistributing a beatmap's
+music without permission. Click the image to open the MP4:
 
-[![Abrir el gameplay completo](media/gameplay.png)](media/gameplay-completo.mp4)
+[![Watch the full gameplay clip](media/gameplay.png)](media/gameplay-completo.mp4)
 
-### Pantallas del cliente
+### Client screens
 
-| Configuración | Cuenta online |
+| Settings | Online account |
 | --- | --- |
-| <img src="media/configuracion.png" alt="Configuración de pantalla y audio" width="480"> | <img src="media/inicio-sesion.png" alt="Inicio de sesión de la cuenta online" width="480"> |
+| <img src="media/configuracion.png" alt="Display and audio settings" width="480"> | <img src="media/inicio-sesion.png" alt="Online account sign-in" width="480"> |
 
-| Selector de mapas | Sala multijugador |
+| Beatmap browser | Multiplayer room |
 | --- | --- |
-| <img src="media/descarga-mapas.png" alt="Búsqueda y descarga de beatmaps" width="480"> | <img src="media/multijugador.png" alt="Sala multijugador y usuarios conectados" width="480"> |
+| <img src="media/descarga-mapas.png" alt="Beatmap search and download" width="480"> | <img src="media/multijugador.png" alt="Multiplayer room and connected players" width="480"> |
 
-Para ver el comienzo con más detalle, abre la captura del
-[primer gameplay](media/primer-gameplay.png).
+See the [first gameplay screenshot](media/primer-gameplay.png) for a closer
+look at the start of a map.
 
-## Qué es y qué incluye
+## Features
 
-### Juego y beatmaps
+### Gameplay and beatmaps
 
-- Lee beatmaps `.osu` de **osu!standard** y permite importar paquetes `.osz`.
-- Incluye círculos, sliders, spinners, juicios, combo, precisión y puntuación.
-- Permite buscar mapas en osu.direct. Si no hay resultados o falla una
-  descarga, prueba NeriNyan y otros mirrors configurados.
-- Incluye mods EZ, NF, HR, HD, SD, DT, HT, FL, PF, NC, RX, AP y SO. El
-  comportamiento y las combinaciones compatibles son parciales; RX y AP son
-  modos de práctica y no cuentan para el ranking propio.
+- Reads `.osu` beatmaps for **osu!standard** and imports `.osz` beatmap packs.
+- Supports circles, sliders, spinners, judgements, combo, accuracy, and score.
+- Searches osu.direct for beatmaps. If search or download fails, it tries
+  NeriNyan and other configured mirrors.
+- Includes EZ, NF, HR, HD, SD, DT, HT, FL, PF, NC, RX, AP, and SO mods.
+  Mod behavior and combinations are partial; RX and AP are practice modes and
+  do not count toward Beatpulse's own rankings.
 
-### Perfiles, skins y video
+### Profiles, skins, and video
 
-- Perfiles locales y carga de skins de osu!; la gestión de skins aún tiene
-  errores conocidos.
-- Extrae videos incluidos en los `.osz`. En escritorio, FFmpeg puede convertir
-  formatos compatibles a OGV para el reproductor Theora de Godot.
-- FFmpeg es opcional para jugar y solo se necesita para convertir esos videos.
+- Local profiles and osu! skin loading; skin management still has known bugs.
+- Extracts videos bundled in `.osz` files. On desktop, FFmpeg can convert
+  supported formats to OGV for Godot's Theora player.
+- FFmpeg is optional for playing and is only needed to convert those videos.
 
-### Multijugador y funciones online
+### Multiplayer and online features
 
-- Salas por LAN y salas públicas, con presencia, chat y hasta ocho jugadores.
-- Cuentas, clasificaciones y replays experimentales.
-- Las puntuaciones online no se validan contra una replay autoritativa; el
-  ranking es comunitario y no representa competencia oficial.
+- LAN and public rooms with presence, chat, and up to eight players.
+- Experimental accounts, leaderboards, and replays.
+- Online scores are not checked against an authoritative replay. Rankings are
+  community records, not official competition results.
 
-## Estado y limitaciones
+## Status and limitations
 
-- **Solo osu!standard:** no hay otros modos de juego.
-- **Reglas en progreso:** hay inconsistencias de timing, puntuación y
-  comportamiento frente a osu!stable/lazer.
-- **Skins:** la compatibilidad existe, pero algunas skins pueden verse mal o
-  no cargar como se espera.
-- **Replays y online:** son experimentales; las puntuaciones no tienen
-  verificación antitrampas.
-- **Android:** se hicieron pruebas, pero los problemas de multitouch impidieron
-  ofrecer una versión usable. No se distribuyen APKs.
-- **Linux:** la build disponible es para x86_64.
+- **osu!standard only:** no other game modes are supported.
+- **Gameplay rules are a work in progress:** timing, scoring, and behavior can
+  differ from osu!stable and osu!lazer.
+- **Skins:** support is available, but some skins may render incorrectly or
+  fail to load as expected.
+- **Replays and online play:** experimental; scores do not have anti-cheat
+  verification.
+- **Android:** it was tested, but multitouch issues prevented a usable release.
+  No APKs are distributed.
+- **Linux:** the available build targets x86_64.
 
-## Descargar y ejecutar
+## Download and run
 
-La pre-release para Linux es un ejecutable x86_64 con el PCK integrado:
+The Linux pre-release is an x86_64 executable with the PCK embedded:
 
-[Descargar Beatpulse Linux v0.1.0-preview](https://github.com/Israjdkone/beatpulse/releases/tag/v0.1.0-preview)
+[Download Beatpulse Linux v0.1.0-preview](https://github.com/Israjdkone/beatpulse/releases/tag/v0.1.0-preview)
 
-#### Ejecutar la build de Linux
+### Run the Linux build
 
 ```sh
 chmod +x build/beatpulse-linux.x86_64
 ./build/beatpulse-linux.x86_64
 ```
 
-#### Ejecutar desde el código fuente
+### Run from source
 
-1. Instala Godot **4.7.x** y clona el repositorio.
-2. Desde la carpeta raíz del proyecto, abre `project.godot` en Godot y ejecuta
-   el proyecto con **F6/F7** o desde la terminal:
+1. Install Godot **4.7.x** and clone the repository.
+2. From the project root, open `project.godot` in Godot and run the project
+   with **F6/F7**, or start it from a terminal:
 
    ```sh
    godot --path .
    ```
 
-#### Exportar para Linux
+### Export for Linux
 
-Instala las plantillas de exportación correspondientes a tu versión de Godot.
-El preset **Linux** está configurado para x86_64:
+Install the export templates matching your Godot version. The **Linux**
+export preset targets x86_64:
 
 ```sh
 godot --headless --path . --export-release "Linux" "build/beatpulse-linux.x86_64"
 ```
 
-#### Ejecutar pruebas
+### Run tests
 
-Los scripts de Godot se ejecutan individualmente. Por ejemplo:
+Godot test scripts are run individually. For example:
 
 ```sh
 godot --headless --path . --script res://tests/test_mods.gd
 ```
 
-Para las pruebas del relay Python, crea un entorno e instala sus dependencias:
+To run the Python relay tests, create a virtual environment and install the
+declared dependencies:
 
 ```sh
 python3 -m venv server/.venv
@@ -144,116 +143,108 @@ server/.venv/bin/python -m pip install -r server/requirements.txt
 server/.venv/bin/python -m unittest discover -s server -p 'test_*.py'
 ```
 
-La prueba `tests/test_multiplayer_public_relay.gd` necesita un relay aislado;
-consulta [server/README.md](server/README.md) antes de ejecutarla. No la apuntes
-al relay que usan otros jugadores.
+The `tests/test_multiplayer_public_relay.gd` test needs an isolated relay.
+See [server/README.md](server/README.md) before running it; do not point it at
+the relay used by players.
 
-## Tecnología
+## Technology
 
-| Componente | Tecnología |
+| Component | Technology |
 | --- | --- |
-| Cliente | Godot 4.7, GDScript y renderizado 2D |
-| Beatmaps | Archivos `.osu` y paquetes `.osz`; solo osu!standard |
-| Video de mapas | FFmpeg en escritorio y OGV/Theora en Godot |
-| Multijugador LAN | TCP con mensajes JSON enmarcados y CRC32 |
-| Relay público | Python, WebSockets y SQLite; conexión WSS |
-| Pruebas | Scripts Godot en `tests/` y pruebas Python en `server/` |
+| Client | Godot 4.7, GDScript, and 2D rendering |
+| Beatmaps | `.osu` files and `.osz` packs; osu!standard only |
+| Beatmap video | FFmpeg on desktop and OGV/Theora in Godot |
+| LAN multiplayer | TCP with length-framed JSON messages and CRC32 |
+| Public relay | Python, WebSockets, and SQLite; WSS connection |
+| Tests | Godot scripts in `tests/` and Python tests in `server/` |
 
-## Arquitectura
+## Architecture
 
-El proyecto tiene un cliente Godot y un relay Python opcional para las
-funciones online. El juego local no necesita que el relay esté disponible.
+The project has a Godot client and an optional Python relay for online
+features. Local gameplay does not require the relay to be available.
 
-| Parte | Responsabilidad |
+| Component | Responsibility |
 | --- | --- |
-| `project.godot`, `juego.tscn` y `juego.gd` | Configuración, escena principal, menús y flujo de juego |
-| `biblioteca_personal.gd` y `perfil_manager.gd` | Biblioteca local y perfiles |
-| `osu_oficial.gd` | Búsqueda, descarga e importación de beatmaps |
-| `net_manager.gd` | Multijugador LAN, conexión al relay, presencia y rankings |
-| `replay_beatpulse.gd` | Grabación y reproducción de partidas |
-| `server/relay.py` y `server/osr_codec.py` | Relay WebSocket, cuentas, salas, rankings y manejo de replays |
-| `server/leaderboard.sqlite3` | Base SQLite del relay; se crea localmente al iniciar el servicio |
+| `project.godot`, `juego.tscn`, and `juego.gd` | Project configuration, main scene, menus, and gameplay flow |
+| `biblioteca_personal.gd` and `perfil_manager.gd` | Local library and profiles |
+| `osu_oficial.gd` | Beatmap search, download, and import |
+| `net_manager.gd` | LAN multiplayer, relay connection, presence, and leaderboards |
+| `replay_beatpulse.gd` | Gameplay recording and replay playback |
+| `server/relay.py` and `server/osr_codec.py` | WebSocket relay, accounts, rooms, leaderboards, and replay handling |
+| `server/leaderboard.sqlite3` | Relay SQLite database, created locally when the service starts |
 
-El cliente administra el gameplay y la biblioteca local. Para salas públicas,
-cuentas, presencia, rankings y replays en línea, se conecta al relay descrito
-en la siguiente sección.
+The client handles gameplay and the local library. Public rooms, accounts,
+presence, leaderboards, and online replays use the relay described below.
 
-## Servicios externos
+## External services
 
-- **Beatmaps:** las búsquedas comienzan en osu.direct y pueden continuar en
-  NeriNyan. Para descargas también se prueban los mirrors configurados,
-  incluidos catboy.best y beatconnect.io. La disponibilidad y las condiciones
-  de esos servicios dependen de sus operadores.
-- **Portadas:** se pueden solicitar imágenes a `assets.ppy.sh`.
-- **Relay online:** las funciones públicas se conectan por WSS al servidor
-  configurado por el proyecto. Es independiente de los proveedores de
-  beatmaps y puede no estar disponible.
-- **Videos de beatmaps:** FFmpeg es una herramienta local opcional; se usa
-  para convertir formatos de video que Godot no reproduce directamente.
+- **Beatmaps:** searches start with osu.direct and may continue with NeriNyan.
+  Downloads may also try configured mirrors, including catboy.best and
+  beatconnect.io. Availability and terms are controlled by those providers.
+- **Beatmap covers:** images may be requested from `assets.ppy.sh`.
+- **Online relay:** public features connect over WSS to the server configured
+  in the project. It is separate from beatmap providers and may be unavailable.
+- **Beatmap videos:** FFmpeg is an optional local tool used to convert video
+  formats that Godot cannot play directly.
 
-Al buscar o descargar mapas, el cliente realiza solicitudes a esos servicios;
-por tanto, las consultas de búsqueda y las solicitudes de descarga llegan al
-proveedor correspondiente. Sus políticas de privacidad y disponibilidad son
-ajenas a Beatpulse.
+When searching for or downloading beatmaps, the client sends requests to the
+relevant providers. Search queries and download requests are therefore
+received by those services. Their privacy policies and availability are
+outside Beatpulse's control.
 
-## Privacidad y datos online
+## Privacy and online data
 
-Usa las funciones online solo si estás de acuerdo con transmitir información
-al relay. La conexión pública usa WSS, pero la información que se comparte
-puede ser visible para otros usuarios:
+Use online features only if you are comfortable sending information to the
+relay. Public connections use WSS, but some shared information may be visible
+to other players:
 
-- Al registrar o iniciar sesión, se envían el nombre de cuenta y la contraseña
-  al relay. El servidor guarda la contraseña derivada con scrypt, no como texto
-  plano, y usa un salt aleatorio. Aun así, usa una contraseña única y no
-  reutilices una contraseña importante.
-- El nombre de perfil y la foto pueden aparecer en la presencia online y en
-  las clasificaciones. Las salas y los mensajes de chat se comparten con sus
-  participantes; no envíes información privada.
-- Los perfiles, las puntuaciones, los datos de beatmap asociados y las replays
-  se guardan en la base SQLite del relay y pueden persistir entre reinicios.
-  Las puntuaciones no son una verificación oficial ni antitrampas.
-- **Mantener sesión iniciada** guarda un token local, no la contraseña. En
-  Linux ese token no está cifrado y otros programas ejecutados con el mismo
-  usuario podrían leerlo. No actives la opción en una cuenta compartida. Sin
-  esa opción, el token solo se mantiene en memoria del cliente. Cuando se
-  recuerda la sesión, el relay conserva el hash del token hasta que se cierre
-  la sesión o se inicie otra.
-- El multijugador LAN usa TCP sin cifrado. No lo uses en redes no confiables
-  para enviar información que quieras mantener privada.
+- When registering or signing in, the account name and password are sent to
+  the relay. The server stores a scrypt-derived password hash with a random
+  salt, not the plaintext password. Use a unique password and do not reuse an
+  important password.
+- Your profile name and picture may appear in online presence and leaderboards.
+  Room names and chat messages are shared with room participants; do not send
+  private information.
+- Profiles, scores, associated beatmap data, and replays are stored in the
+  relay's SQLite database and may persist across restarts. Scores are not
+  official or anti-cheat verified.
+- **Keep me signed in** stores a local token, not your password. On Linux the
+  token is not encrypted, and other programs running as the same user could
+  read it. Do not enable this on a shared account. Without this option, the
+  token is kept only in the client's memory. When a session is remembered,
+  the relay keeps a hash of the token until you sign out or sign in again.
+- LAN multiplayer uses unencrypted TCP. Avoid sending private information
+  over untrusted networks.
 
-Puedes jugar localmente sin iniciar sesión ni conectarte al relay. Para más
-detalles técnicos sobre cuentas, retención y datos del servidor, consulta
+You can play locally without signing in or connecting to the relay. For
+technical details about accounts, data retention, and the server, see
 [server/README.md](server/README.md).
 
-## Relay online
+## Public relay
 
-El relay público es un servicio de prueba que el autor ejecuta desde su propio
-equipo mediante un dominio. Puede estar desconectado o cambiar sin aviso, y no
-tiene garantía de disponibilidad. Las cuentas y los rankings son
-experimentales: no uses contraseñas reutilizadas ni compartas información
-sensible.
+The public relay is a test service run by the author from a personal computer
+through a domain. It may be offline or change without notice, and has no
+availability guarantee. Accounts and leaderboards are experimental; do not
+reuse passwords or share sensitive information.
 
-La configuración, el protocolo y las instrucciones del servidor están en
+Relay configuration, protocol details, and server instructions are in
 [server/README.md](server/README.md).
 
-## Contribuir y licencia
+## Contributing and license
 
-Se agradecen reportes de errores, sugerencias y pull requests para revisar el
-código, corregir reglas, mejorar rendimiento o ampliar el soporte. Para
-contribuir:
+Bug reports, suggestions, and pull requests are welcome, especially for
+reviewing the code, correcting gameplay rules, improving performance, and
+expanding support. To contribute:
 
-1. Revisa si ya existe un
-   [reporte similar en Issues](https://github.com/Israjdkone/beatpulse/issues).
-2. Describe el problema o cambio propuesto y mantén los cambios enfocados.
-3. En los errores, incluye pasos para reproducirlos y, si aplica, versión de
-   Godot, sistema operativo, mapa y mods utilizados. No adjuntes credenciales,
-   tokens ni información privada.
-4. Abre un [pull request](https://github.com/Israjdkone/beatpulse/pulls) con
-   un resumen de los cambios y las pruebas que ejecutaste.
+1. Check for an existing [issue](https://github.com/Israjdkone/beatpulse/issues).
+2. Describe the proposed change or problem and keep changes focused.
+3. For bug reports, include reproduction steps and, when relevant, the Godot
+   version, operating system, beatmap, and mods. Do not include credentials,
+   tokens, or private information.
+4. Open a [pull request](https://github.com/Israjdkone/beatpulse/pulls) with a
+   summary of the changes and the tests you ran.
 
-Para recibir contribuciones de cualquier persona, el repositorio debe estar
-público en GitHub.
-
-El repositorio todavía no tiene un archivo de licencia. El código puede
-consultarse y estudiarse, pero no se debe asumir permiso para reutilizarlo o
-redistribuirlo hasta que se elija una licencia.
+The original Beatpulse source code is licensed under
+[GNU GPL-3.0-only](LICENSE). Beatmap media, osu! trademarks, and other
+third-party materials may have separate rights; this license does not grant
+rights to those materials.

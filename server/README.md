@@ -1,191 +1,191 @@
 # Beatpulse public room relay
 
-The relay keeps the public room directory and routes game packets between the
-room host and its players. It binds to localhost by default; expose it through
-the existing Cloudflare Tunnel rather than opening the game port to the public
-Internet.
+The relay maintains the public room directory and routes game packets between
+room hosts and their players. It binds to localhost by default; expose it
+through the existing Cloudflare Tunnel instead of opening the game port to the
+public Internet.
 
-Al iniciar una partida, el cliente busca la dificultad exacta mediante su
-huella SHA-256. Si falta, intenta descargar el beatmapset indicado por el
-anfitrión desde los espejos configurados y verifica la huella antes de
-guardarlo, sin sobrescribir mapas existentes. Los mapas modificados o no
-disponibles en esos espejos pueden requerir una instalación manual de la
-misma versión.
+When a game starts, the client looks up the exact difficulty by its SHA-256
+hash. If it is missing, the client attempts to download the beatmap set
+provided by the host from configured mirrors and verifies the hash before
+saving it, without overwriting existing maps. Modified maps or maps
+unavailable from those mirrors may need to be installed manually.
 
-La prueba `tests/test_multiplayer_public_relay.gd` necesita un relay aislado y
-una base SQLite temporal. Indica su dirección con
-`BEATPULSE_TEST_RELAY_URL`; no uses el servidor de jugadores para esa prueba.
+The `tests/test_multiplayer_public_relay.gd` test requires an isolated relay
+and a temporary SQLite database. Set its address with
+`BEATPULSE_TEST_RELAY_URL`; do not point this test at the player relay.
 
 ```sh
 ./server/start.sh
 ```
 
-The relay handles `/lobby` for room discovery and `/sala` for room creation and
-game traffic. If `cloudflared` is installed and `~/.cloudflared/config.yml`
-routes `juego.lecthorium.com` to `http://127.0.0.1:27016`, the command starts
-that tunnel alongside the relay. Keep the terminal open while players use
-public rooms; stop both with `Ctrl+C`. This is independent of Beatpulse, so
-players can create and join rooms without you opening the game. The first run
-creates `server/.venv` and installs the declared dependencies. Without a valid
-tunnel config, it starts locally and prints a warning.
+The relay handles `/lobby` for room discovery and `/sala` for room creation
+and game traffic. If `cloudflared` is installed and
+`~/.cloudflared/config.yml` routes `juego.lecthorium.com` to
+`http://127.0.0.1:27016`, the command starts that tunnel alongside the relay.
+Keep the terminal open while players use public rooms; stop both with
+`Ctrl+C`. The relay runs independently of Beatpulse, so players can create and
+join rooms without you opening the game. On first run, the script creates
+`server/.venv` and installs the declared dependencies. Without a valid tunnel
+configuration, it starts locally and prints a warning.
 
-## Perfil online y clasificaciones
+## Online accounts and leaderboards
 
-`/lobby` también admite cuentas, presencia y rankings. Registro e inicio de
-sesión requieren nombre (3–24 caracteres: letras, números, espacios, `_` o
-`-`) y contraseña (10–128 caracteres). Las contraseñas se guardan mediante
-scrypt con salt aleatorio; no existe recuperación por correo. El cliente solo
-envía credenciales por WSS o a un servidor local. Sin la opción de recordar,
-el token se conserva solo en memoria, dura hasta 12 horas y se invalida al
-reiniciar el relay. En Linux, **Mantener sesión iniciada** guarda el token
-(no la contraseña) en `user://sesiones_online`, con permisos 0700 para el
-directorio y 0600 para el archivo. El token no está cifrado: otros programas
-que se ejecuten como el mismo usuario pueden leerlo. El servidor guarda solo
-su hash y lo conserva sin vencimiento, incluso después de reiniciar, hasta
-cerrar sesión o iniciar sesión de nuevo. No actives esta opción en una cuenta
-compartida. La opción no está disponible en otras plataformas.
+`/lobby` also supports accounts, presence, and leaderboards. Registration and
+sign-in require a username (3–24 characters: letters, numbers, spaces, `_`,
+or `-`) and a password (10–128 characters). Passwords are stored using scrypt
+with a random salt; there is no email-based recovery. The client sends
+credentials only over WSS or to a local server. Without the remember option,
+the token is kept only in memory, expires after 12 hours, and is invalidated
+when the relay restarts. On Linux, **Keep me signed in** stores the token (not
+the password) in `user://sesiones_online`, with mode 0700 on the directory and
+0600 on the file. The token is not encrypted: other programs running as the
+same user can read it. The server stores only its hash and retains it without
+expiration, including across restarts, until sign-out or another sign-in. Do
+not enable this option on a shared account. This option is unavailable on
+other platforms.
 
-Cerrar sesión conectado elimina el token local y solicita su revocación en el
-servidor; el juego informa cuando recibe la confirmación. Sin conexión solo
-puede eliminarse el token local, y se muestra que no fue posible revocarlo
-en el servidor. Las cuentas se asocian al perfil local activo durante la
-sesión: cambiar de perfil local cierra la sesión online. La opción requiere
-actualizar y reiniciar el relay; el cliente avisa si el servidor no la admite.
+Signing out while connected removes the local token and requests its
+revocation on the server; the game reports when it receives confirmation.
+When offline, only the local token can be removed, and the game reports that
+the server could not revoke it. Accounts are associated with the local profile
+active during the session: switching local profiles signs out of the online
+account. This feature requires an updated and restarted relay; the client
+warns if the server does not support it.
 
 - `{"op":"account_register","username":"…","password":"…","remember":true}`
-  crea una cuenta; `account_login` inicia sesión. `remember` es opcional.
-- `account_authenticated` devuelve `account_id`, `username` y un `token`.
-  También devuelve `remembered` cuando el servidor pudo conservar el token.
-  `account_resume` con ese token reanuda la sesión al reconectar;
-  `account_logout` cierra la sesión. No registrar contraseñas ni tokens.
-- Solo una conexión autenticada puede enviar `profile_update`,
-  `presence_update` o `leaderboard_submit`. El servidor determina el ID y
-  nombre desde la sesión; ignora los valores declarados por el cliente.
-- Las consultas de ranking y el navegador de salas siguen disponibles sin
-  iniciar sesión.
+  creates an account; `account_login` signs in. `remember` is optional.
+- `account_authenticated` returns `account_id`, `username`, and a `token`.
+  It also returns `remembered` when the server could retain the token.
+  `account_resume` with that token resumes the session after reconnecting;
+  `account_logout` signs out. Do not log passwords or tokens.
+- Only an authenticated connection can send `profile_update`,
+  `presence_update`, or `leaderboard_submit`. The server uses the ID and name
+  from the session and ignores values declared by the client.
+- Leaderboard queries and the room browser remain available without signing
+  in.
 
 - `{"op":"presence_update","profile_id":"…","name":"…","photo":"…","status":"menu"}`
-  publica una presencia. `status` solo acepta `menu`, `sala` o `jugando`.
-  Cada conexión mantiene una presencia por perfil; se reemplaza una sesión
-  anterior del mismo perfil y se elimina al enviar `presence_leave` o al
-  desconectarse.
-- El servidor transmite `{"op":"presence","users":[...]}` al conectar y cada
-  vez que cambia la lista. Cada usuario contiene `profile_id`, `name`, `photo`
-  (PNG base64 o cadena vacía) y `status`. El snapshot contiene hasta 32 perfiles.
-- `{"op":"profile_update","profile_id":"…","name":"…","photo":"…"}` guarda el
-  nombre y foto actuales, incluso si el usuario aún no tiene puntuaciones.
-- `{"op":"leaderboard_get","map_key":"<sha256>","player_id":"…"}` conserva la
-  consulta por dificultad existente. Cada entrada incluye `photo`, `mods`,
-  `created_at` (fecha Unix del récord) y `replay_id`.
-- `{"op":"leaderboard_general_get","player_id":"…"}` devuelve
-  `leaderboard_general`, con `entries`, `player_rank`, `player_score` y
-  `maps_played`. Cada entrada contiene `rank`, `player_id`, `name`, `score`,
-  `maps_played` y `photo`. El total general es la **suma de los mejores scores
-  guardados por perfil, uno por dificultad/huella de mapa**; no representa pp
-  de osu!. La suma se satura en el máximo entero con signo de 64 bits.
+  publishes a presence. `status` only accepts `menu`, `sala`, or `jugando`.
+  Each connection maintains one presence per profile; it replaces an earlier
+  session for the same profile and is removed by `presence_leave` or on
+  disconnect.
+- The server sends `{"op":"presence","users":[...]}` on connection and when
+  the list changes. Each user contains `profile_id`, `name`, `photo` (PNG
+  base64 or an empty string), and `status`. A snapshot contains up to 32
+  profiles.
+- `{"op":"profile_update","profile_id":"…","name":"…","photo":"…"}`
+  stores the current name and picture, even if the user has no scores yet.
+- `{"op":"leaderboard_get","map_key":"<sha256>","player_id":"…"}`
+  preserves the existing per-difficulty query. Each entry includes `photo`,
+  `mods`, `created_at` (the record's Unix timestamp), and `replay_id`.
+- `{"op":"leaderboard_general_get","player_id":"…"}` returns
+  `leaderboard_general`, with `entries`, `player_rank`, `player_score`, and
+  `maps_played`. Each entry contains `rank`, `player_id`, `name`, `score`,
+  `maps_played`, and `photo`. The overall total is the **sum of each
+  profile's best score per difficulty/map hash**; it is not osu! pp. The sum
+  saturates at the maximum signed 64-bit integer.
 
-Los clientes nuevos comparten automáticamente `foto_local` en los paquetes de
-perfil y en las operaciones de presencia/ranking. La foto debe ser PNG RGBA8
-128x128, no entrelazado, hasta 96 KiB decodificados (más estricto que el máximo
-de 256 KiB/512x512 del cliente). Se verifica la estructura, CRC y datos
-comprimidos; rutas locales, otros formatos y payloads inválidos se rechazan.
-El nombre se normaliza y limita a 24 caracteres; el identificador de perfil,
-a 128. Las fotos y perfiles se guardan en SQLite; al iniciar, el relay migra el
-esquema existente sin eliminar puntuaciones.
+New clients automatically share `foto_local` in profile packets and presence
+and leaderboard operations. Pictures must be non-interlaced 128x128 RGBA8 PNG
+files up to 96 KiB decoded (stricter than the client's 256 KiB/512x512 limit).
+The server validates the structure, CRC, and compressed data; local paths,
+other formats, and invalid payloads are rejected. Names are normalized and
+limited to 24 characters; profile IDs are limited to 128. Pictures and
+profiles are stored in SQLite; on startup, the relay migrates the existing
+schema without deleting scores.
 
-Para iniciar el ranking de cuentas desde cero, detén el relay y ejecuta:
+To reset account leaderboards, stop the relay and run:
 
 ```sh
 server/.venv/bin/python server/migrate_accounts.py \
   --database server/leaderboard.sqlite3 \
-  --backup /ruta/privada/copia-anterior.sqlite3 \
+  --backup /path/to/private/previous-copy.sqlite3 \
   --confirm-server-stopped
 ```
 
-La copia se crea con permisos restringidos y se verifica antes de eliminar
-solo las puntuaciones antiguas. La migración no se ejecuta dos veces. Después
-reinicia el relay; los clientes anteriores podrán consultar las clasificaciones,
-pero necesitarán una versión con cuentas para publicar puntuaciones.
+The backup is created with restricted permissions and verified before only
+the old scores are removed. The migration cannot be run twice. Restart the
+relay afterward; older clients can still query leaderboards but need an
+updated version to submit scores.
 
-En `NetManager`, la API cliente es `iniciar_presencia(id_perfil = "",
-direccion_directorio = ENDPOINT_SALAS_PUBLICAS)`, `configurar_perfil_online(
-id_perfil, nombre, foto_base64)`, `actualizar_presencia()` y
-`detener_presencia()`. Si su padre expone `perfil_manager`, el cliente refresca
-automáticamente el ID, nombre y `foto_activa_base64(128)` mientras mantiene la
-presencia. Si se pierde el directorio, reintenta conectarse cada cinco
-segundos mientras la presencia siga activa. El estado se deriva de la
-conexión/partida: `menu`, `sala`, `jugando`. `presencia_cambiada(usuarios)`
-entrega una copia del snapshot; cada elemento usa `profile_id`, `name`,
-`photo`, `status`.
+In `NetManager`, the client API is `iniciar_presencia(id_perfil = "",
+direccion_directorio = ENDPOINT_SALAS_PUBLICAS)`,
+`configurar_perfil_online(id_perfil, nombre, foto_base64)`,
+`actualizar_presencia()`, and `detener_presencia()`. If its parent exposes
+`perfil_manager`, the client automatically refreshes the ID, name, and
+`foto_activa_base64(128)` while maintaining presence. If the directory
+connection is lost, it retries every five seconds while presence remains
+enabled. The status is derived from the connection/game state: `menu`,
+`sala`, or `jugando`. `presencia_cambiada(usuarios)` sends a copy of the
+snapshot; each item uses `profile_id`, `name`, `photo`, and `status`.
 
-Para clasificaciones, `solicitar_ranking_global(clave_mapa, id_perfil)` sigue
-consultando una dificultad y emite `ranking_global_recibido(clave_mapa,
-entradas, puesto_local, puntuacion_local)`. `solicitar_ranking_general(
-id_perfil)` consulta el agregado y emite `ranking_general_recibido(entradas,
-puesto_local, puntuacion_local, mapas_locales)`. Los errores generales y de
-presencia usan `error_ranking_general(mensaje)` y
-`error_presencia(mensaje)`. Cada entrada de ranking tiene `photo` además de
-los campos ya existentes.
+For leaderboards, `solicitar_ranking_global(clave_mapa, id_perfil)` continues
+to query a single difficulty and emits
+`ranking_global_recibido(clave_mapa, entradas, puesto_local,
+puntuacion_local)`. `solicitar_ranking_general(id_perfil)` queries the
+aggregate and emits
+`ranking_general_recibido(entradas, puesto_local, puntuacion_local,
+mapas_locales)`. General leaderboard and presence errors use
+`error_ranking_general(mensaje)` and `error_presencia(mensaje)`. Each
+leaderboard entry includes `photo` in addition to the existing fields.
 
-## Replays en PC
+## PC replays
 
-El relay acepta `FL`, `PF`, `NC` y `SO` en rankings y replays, y los
-mods de práctica `RX` (Relax) y `AP` en replays importados. Las partidas
-propias con RX o AP no se guardan ni se incluyen en los rankings. Los
-archivos `.osr` de NC y PF incluyen los bits heredados de DT y SD,
-respectivamente.
+The relay accepts `FL`, `PF`, `NC`, and `SO` in leaderboards and replays, as
+well as the practice mods `RX` (Relax) and `AP` in imported replays. The
+player's own games with RX or AP are not saved or included in leaderboards.
+The `.osr` files for NC and PF include the inherited DT and SD bits,
+respectively.
 
-Con una cuenta conectada se conserva un solo récord y su replay por jugador y
-dificultad. Una puntuación estrictamente mayor sustituye ambos de forma
-atómica; los empates y puntuaciones menores no se guardan. Las derrotas y los
-intentos abandonados o reiniciados tampoco se guardan. Si la grabación o la
-subida falla, el juego muestra el error. El servidor exige una replay válida
-para aceptar una puntuación: los clientes anteriores deben actualizarse.
+For a signed-in account, one best score and replay are kept per player and
+difficulty. A strictly higher score replaces both atomically; ties and lower
+scores are not saved. Failed, abandoned, and restarted attempts are not saved
+either. If recording or upload fails, the game displays the error. The server
+requires a valid replay to accept a score; older clients must be updated.
 
-En el selector, la fecha y hora de cada récord del ranking abren su replay.
-El botón **Replays** permite verla o exportarla en `.osr`, y **Gestionar**
-incluye **Mis replays de este mapa**. Las consultas son públicas y devuelven
-solo metadatos; el archivo se descarga al seleccionar una acción. Ver una
-replay no actualiza las estadísticas ni la clasificación. Hace falta tener
-seleccionada la dificultad cuyo archivo `.osu` coincide exactamente.
+In the selector, clicking the date and time of a leaderboard record opens its
+replay. The **Replays** button can view or export it as `.osr`, and
+**Manage** includes **My replays for this map**. Queries are public and return
+metadata only; the file is downloaded when an action is selected. Viewing a
+replay does not update stats or leaderboards. The selected difficulty must
+match the `.osu` file exactly.
 
-Desde **Gestionar** se puede importar una replay `.osr` de osu!standard. Su
-archivo se envía al servidor para convertirlo y no se incorpora al historial.
-Se admiten NF, EZ, HD, HR, SD, DT, HT, FL, PF, NC, RX, AP y SO en
-combinaciones compatibles;
-otros modos o mods se rechazan con un mensaje. La exportación `.osr` es
-experimental: el formato se ha probado con un lector independiente, pero no se
-ha verificado su apertura en osu!stable y se genera sin checksum de replay.
-Beatpulse vuelve a calcular los juicios al reproducir; el resultado puede
-diferir del original por diferencias entre motores o frecuencia de cuadros.
+From **Manage**, an osu!standard `.osr` replay can be imported. The file is
+sent to the server for conversion and is not added to the history. Compatible
+combinations of NF, EZ, HD, HR, SD, DT, HT, FL, PF, NC, RX, AP, and SO are
+supported; other modes or mods are rejected with a message. `.osr` export is
+experimental: the format has been tested with an independent reader, but
+opening it in osu!stable has not been verified, and the file is generated
+without a replay checksum. Beatpulse recalculates judgements during playback,
+so results may differ from the original because of engine or frame-rate
+differences.
 
-Cada archivo tiene límites de seguridad: 250.000 fotogramas, cuatro horas,
-4 MiB comprimidos y 16 MiB de datos descomprimidos. La captura incluye cuadros
-del juego y movimientos de entrada, por lo que un FPS o una frecuencia de
-ratón altos pueden alcanzar el límite de fotogramas antes de cuatro horas.
-La compresión se realiza en el cliente al terminar la partida y podría causar
-una pausa con archivos grandes.
+Each replay file has safety limits: 250,000 frames, four hours, 4 MiB
+compressed, and 16 MiB uncompressed. The recording includes game frames and
+input movement, so a high FPS or mouse polling rate can reach the frame limit
+before four hours. Compression happens on the client when a game ends and may
+cause a pause for large files.
 
-Protocolo de `/lobby`: `leaderboard_submit` acepta el campo `replay` en base64
-y lo requiere para guardar el mejor score; `replay_save` se rechaza.
-`leaderboard_submit` requiere cuenta. `replay_list` recibe `map_key`,
-`player_id` y opcionalmente `before`, y devuelve `entries` y `next_before`.
-`replay_get` y `replay_export_osr` reciben `replay_id`;
-`replay_import_osr` recibe el archivo base64 en `data`. La importación y la
-exportación usan el relay; los errores se devuelven al cliente.
+The `/lobby` protocol: `leaderboard_submit` accepts a base64 `replay` field
+and requires it to save a best score; `replay_save` is rejected.
+`leaderboard_submit` requires an account. `replay_list` receives `map_key`,
+`player_id`, and optional `before`, and returns `entries` and `next_before`.
+`replay_get` and `replay_export_osr` receive `replay_id`;
+`replay_import_osr` receives the base64 file in `data`. Import and export use
+the relay; errors are returned to the client.
 
-Las salas y su chat no requieren cuenta y sus nombres siguen siendo públicos.
-No enviar información privada. Las salas admiten hasta ocho jugadores y
-desaparecen al desconectarse su anfitrión; este puede expulsar jugadores o
-cancelar una partida.
-Las versiones compatibles incluyen chat de sala: el anfitrión retransmite los
-mensajes a los jugadores conectados. El historial es temporal y se borra al
-salir. En LAN no está cifrado; el relay público usa WSS.
+Rooms and room chat do not require an account, and room names remain public.
+Do not send private information. Rooms support up to eight players and
+disappear when their host disconnects; the host can kick players or cancel a
+game. Compatible versions include room chat: the host relays messages to
+connected players. Chat history is temporary and is cleared on exit. LAN
+traffic is unencrypted; the public relay uses WSS.
 
-Map rankings and profile photos are stored in `server/leaderboard.sqlite3` and
-persist across relay restarts. Each profile has one best score per difficulty,
-identified by the difficulty file's SHA-256 hash. Ranking submissions are not
-verified against beatmap replays or authoritative gameplay. Authentication
-prevents submitting as another account but cannot prevent a modified client
-from inventing its own scores; treat the rankings as community records, not
-verified competition results.
+Map leaderboards and profile pictures are stored in
+`server/leaderboard.sqlite3` and persist across relay restarts. Each profile
+has one best score per difficulty, identified by the difficulty file's
+SHA-256 hash. Leaderboard submissions are not verified against beatmap replays
+or authoritative gameplay. Authentication prevents submissions as another
+account, but cannot stop a modified client from inventing scores; treat
+leaderboards as community records, not verified competition results.
