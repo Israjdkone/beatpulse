@@ -4429,7 +4429,7 @@ func construir_panel_multijugador():
 	vbox.add_child(lbl_mj_ip)
 
 	var lbl_mj_ayuda = Label.new()
-	lbl_mj_ayuda.text = "Por internet: el anfitrión debe tunelizar TCP al puerto 27015. El invitado escribe host:puerto público."
+	lbl_mj_ayuda.text = "LAN: conecta con la IP del anfitrión. Por Internet: usa wss://juego.lecthorium.com; los invitados no necesitan instalar cloudflared."
 	lbl_mj_ayuda.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl_mj_ayuda.add_theme_font_size_override("font_size", 13)
 	lbl_mj_ayuda.modulate = Color(0.72, 0.78, 0.88)
@@ -4447,7 +4447,7 @@ func construir_panel_multijugador():
 	fila_lan.add_child(btn_mj_host)
 	
 	campo_mj_ip = LineEdit.new()
-	campo_mj_ip.placeholder_text = "IP local o túnel (host:puerto)"
+	campo_mj_ip.placeholder_text = "IP local o wss://juego.lecthorium.com"
 	campo_mj_ip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	campo_mj_ip.custom_minimum_size = Vector2(0, 42)
 	fila_lan.add_child(campo_mj_ip)
@@ -4521,14 +4521,16 @@ func _refrescar_panel_multijugador():
 	if red == null:
 		return
 	if lbl_mj_ip != null:
-		lbl_mj_ip.text = "Host local: %s   ·   Puerto interno: %d" % [NetMgr.ip_local(), NetMgr.PUERTO_DEFECTO]
+		lbl_mj_ip.text = "LAN: %s:%d   ·   Internet: wss://juego.lecthorium.com" % [
+			NetMgr.ip_local(), NetMgr.PUERTO_DEFECTO
+		]
 	
 	match red.estado:
 		NetMgr.Estado.DESCONECTADO:
 			lbl_mj_estado.text = "Sin conexión" + ("" if red.error_ultimo == "" else "  ·  " + red.error_ultimo)
 			lbl_mj_estado.modulate = Color(0.75, 0.8, 0.9)
 		NetMgr.Estado.HOSTEANDO:
-			lbl_mj_estado.text = "Sala creada. En LAN comparte tu IP; por túnel, comparte host:puerto público."
+			lbl_mj_estado.text = "Sala creada. Comparte la dirección LAN o wss://juego.lecthorium.com."
 			lbl_mj_estado.modulate = Color(0.4, 1.0, 0.6)
 		NetMgr.Estado.CONECTANDO:
 			lbl_mj_estado.text = "Conectando..."
@@ -4629,7 +4631,7 @@ func _on_mj_unir():
 		return
 	var ip = campo_mj_ip.text.strip_edges()
 	if ip == "":
-		lbl_mj_estado.text = "Escribe la IP o la dirección del túnel (host:puerto)."
+		lbl_mj_estado.text = "Escribe una IP LAN o una URL ws:// / wss://."
 		lbl_mj_estado.modulate = Color(1.0, 0.5, 0.4)
 		campo_mj_ip.grab_focus()
 		return

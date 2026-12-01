@@ -20,6 +20,7 @@ signal puntajes_actualizados
 signal partida_terminada
 
 const PUERTO_DEFECTO: int = 27015
+const PUERTO_WEBSOCKET_DEFECTO: int = 27016
 const MAX_JUGADORES: int = 8
 const VERSION_PROTOCOLO: int = 5
 const INTERVALO_LATIDO: float = 0.5
@@ -44,8 +45,12 @@ const TIEMPO_MAX_ESPERA_LISTOS := 90.0
 var partida_en_curso: bool = false
 
 var _servidor: TCPServer = null
+var _servidor_ws: TCPServer = null
 var _conexiones: Dictionary = {}
+var _conexiones_ws: Dictionary = {}
+var _ws_bienvenida_enviada: Dictionary = {}
 var _cliente: StreamPeerTCP = null
+var _cliente_ws: WebSocketPeer = null
 var _buf_cli: PackedByteArray = PackedByteArray()
 var _buf_por_id: Dictionary = {}
 var _ultimo_paquete: Dictionary = {}
@@ -109,13 +114,23 @@ func activo() -> bool:
 	return estado != Estado.DESCONECTADO
 
 
-func hostear(puerto: int = PUERTO_DEFECTO) -> bool:
+func hostear(puerto: int = PUERTO_DEFECTO, puerto_websocket: int = PUERTO_WEBSOCKET_DEFECTO) -> bool:
 	desconectar()
 	_servidor = TCPServer.new()
 	var err := _servidor.listen(puerto, "*")
 	if err != OK:
-		error_ultimo = "No se pudo abrir el puerto %d (error %d)" % [puerto, err]
+		error_ultimo = "No se pudo abrir el puerto TCP %d (error %d)" % [puerto, err]
 		_servidor = null
+		estado = Estado.DESCONECTADO
+		estado_cambiado.emit()
+		return false
+	_servidor_ws = TCPServer.new()
+	err = _servidor_ws.listen(puerto_websocket, "*")
+	if err != OK:
+		_servidor.stop()
+		_servidor = null
+		_servidor_ws = null
+		error_ultimo = "No se pudo abrir el puerto WebSocket %d (error %d)" % [puerto_websocket, err]
 		estado = Estado.DESCONECTADO
 		estado_cambiado.emit()
 		return false
@@ -135,6 +150,12 @@ func hostear(puerto: int = PUERTO_DEFECTO) -> bool:
 
 func _parsear_endpoint(entrada: String, puerto_defecto: int) -> Dictionary:
 	var host := entrada.strip_edges()
+	if host.begins_with("wss://") or host.begins_with("ws://"):
+		var separador := host.find("://")
+		var autoridad := host.substr(separador + 3).split("/", false, 1)[0]
+		if autoridad.is_empty() or autoridad.contains("@") or autoridad.contains(" "):
+			return {"valido": false, "error": "La URL WebSocket no tiene un host válido"}
+		return {"valido": true, "host": host, "puerto": 0, "websocket": true}
 	var puerto := puerto_defecto
 	if host.begins_with("tcp://"):
 		host = host.substr(6)
@@ -161,7 +182,7 @@ func _parsear_endpoint(entrada: String, puerto_defecto: int) -> Dictionary:
 		return {"valido": false, "error": "Escribe el host o la IP del servidor"}
 	if puerto < 1 or puerto > 65535:
 		return {"valido": false, "error": "El puerto debe estar entre 1 y 65535"}
-	return {"valido": true, "host": host, "puerto": puerto}
+	return {"valido": true, "host": host, "puerto": puerto, "websocket": false}
 
 
 func unirse(direccion: String, puerto: int = PUERTO_DEFECTO) -> bool:
@@ -173,6 +194,26 @@ func unirse(direccion: String, puerto: int = PUERTO_DEFECTO) -> bool:
 		return false
 
 	var host := str(endpoint["host"])
+	if bool(endpoint.get("websocket", false)):
+		_cliente_ws = WebSocketPeer.new()
+		_cliente_ws.inbound_buffer_size = MAX_PAYLOAD + CABECERA
+		_cliente_ws.outbound_buffer_size = MAX_PAYLOAD + CABECERA
+		_cliente_ws.max_queued_packets = 64
+		var err_ws := _cliente_ws.connect_to_url(host)
+		if err_ws != OK:
+			error_ultimo = "No se pudo iniciar WebSocket con %s (error %d)" % [host, err_ws]
+			_cliente_ws = null
+			estado = Estado.DESCONECTADO
+			estado_cambiado.emit()
+			return false
+		es_host = false
+		_mi_id = 0
+		_buf_cli = PackedByteArray()
+		error_ultimo = ""
+		jugadores.clear()
+		estado = Estado.CONECTANDO
+		estado_cambiado.emit()
+		return true
 	var puerto_final := int(endpoint["puerto"])
 	_cliente = StreamPeerTCP.new()
 	var err := _cliente.connect_to_host(host, puerto_final)
@@ -197,17 +238,29 @@ func desconectar() -> void:
 	if _servidor != null:
 		_servidor.stop()
 		_servidor = null
+	if _servidor_ws != null:
+		_servidor_ws.stop()
+		_servidor_ws = null
 	for id in _conexiones.keys():
 		var c: StreamPeerTCP = _conexiones[id]
 		if c != null:
 			c.disconnect_from_host()
 	_conexiones.clear()
+	for id in _conexiones_ws.keys():
+		var ws: WebSocketPeer = _conexiones_ws[id]
+		if ws != null:
+			ws.close()
+	_conexiones_ws.clear()
+	_ws_bienvenida_enviada.clear()
 	_buf_por_id.clear()
 	_ultimo_paquete.clear()
 
 	if _cliente != null:
 		_cliente.disconnect_from_host()
 		_cliente = null
+	if _cliente_ws != null:
+		_cliente_ws.close()
+		_cliente_ws = null
 	_buf_cli = PackedByteArray()
 
 	es_host = false
@@ -358,28 +411,54 @@ func finalizar_partida() -> void:
 # ---------------------------------------------------------------- servidor
 
 func _poll_servidor() -> void:
-	if _servidor == null:
+	if _servidor == null and _servidor_ws == null:
 		return
 
-	while _servidor.is_connection_available():
-		var c := _servidor.take_connection()
-		if c == null:
-			continue
-		if partida_en_curso or _conexiones.size() + 1 >= MAX_JUGADORES:
-			c.disconnect_from_host()
-			continue
-		c.set_no_delay(true)
-		var id := _siguiente_id
-		_siguiente_id += 1
-		_conexiones[id] = c
-		_buf_por_id[id] = PackedByteArray()
-		_ultimo_paquete[id] = Time.get_ticks_msec()
-		jugadores[id] = _nuevo_jugador("Jugador %d" % id, id)
-		_enviar_a(id, {"t": "bienvenida", "id": id, "version": VERSION_PROTOCOLO, "foto": foto_local})
-		_difundir_estado()
-		jugadores_cambiados.emit()
+	if _servidor != null:
+		while _servidor.is_connection_available():
+			var c := _servidor.take_connection()
+			if c == null:
+				continue
+			if partida_en_curso or jugadores.size() >= MAX_JUGADORES:
+				c.disconnect_from_host()
+				continue
+			c.set_no_delay(true)
+			var id := _siguiente_id
+			_siguiente_id += 1
+			_conexiones[id] = c
+			_buf_por_id[id] = PackedByteArray()
+			_ultimo_paquete[id] = Time.get_ticks_msec()
+			jugadores[id] = _nuevo_jugador("Jugador %d" % id, id)
+			_enviar_a(id, {"t": "bienvenida", "id": id, "version": VERSION_PROTOCOLO, "foto": foto_local})
+			_difundir_estado()
+			jugadores_cambiados.emit()
 
-	for id in _conexiones.keys():
+	if _servidor_ws != null:
+		while _servidor_ws.is_connection_available():
+			var stream := _servidor_ws.take_connection()
+			if stream == null:
+				continue
+			if partida_en_curso or jugadores.size() >= MAX_JUGADORES:
+				stream.disconnect_from_host()
+				continue
+			var ws := WebSocketPeer.new()
+			ws.inbound_buffer_size = MAX_PAYLOAD + CABECERA
+			ws.outbound_buffer_size = MAX_PAYLOAD + CABECERA
+			ws.max_queued_packets = 64
+			var err := ws.accept_stream(stream)
+			if err != OK:
+				stream.disconnect_from_host()
+				continue
+			var id := _siguiente_id
+			_siguiente_id += 1
+			_conexiones_ws[id] = ws
+			_buf_por_id[id] = PackedByteArray()
+			_ultimo_paquete[id] = Time.get_ticks_msec()
+			jugadores[id] = _nuevo_jugador("Jugador %d" % id, id)
+			_difundir_estado()
+			jugadores_cambiados.emit()
+
+	for id in _conexiones.keys().duplicate():
 		var c: StreamPeerTCP = _conexiones[id]
 		if c == null:
 			_quitar(id)
@@ -400,6 +479,35 @@ func _poll_servidor() -> void:
 		_buf_por_id[id] = buf
 		_drenar(id, true)
 
+	for id in _conexiones_ws.keys().duplicate():
+		var ws: WebSocketPeer = _conexiones_ws[id]
+		if ws == null:
+			_quitar(id)
+			continue
+		ws.poll()
+		var estado_ws := ws.get_ready_state()
+		if estado_ws == WebSocketPeer.STATE_CLOSED:
+			_quitar(id)
+			continue
+		if estado_ws != WebSocketPeer.STATE_OPEN:
+			continue
+		if not _ws_bienvenida_enviada.has(id):
+			_ws_bienvenida_enviada[id] = true
+			_enviar_a(id, {"t": "bienvenida", "id": id, "version": VERSION_PROTOCOLO, "foto": foto_local})
+			_difundir_estado()
+		while ws.get_available_packet_count() > 0:
+			var paquete := ws.get_packet()
+			if ws.was_string_packet():
+				_quitar(id)
+				break
+			_ultimo_paquete[id] = Time.get_ticks_msec()
+			var buf: PackedByteArray = _buf_por_id.get(id, PackedByteArray())
+			buf.append_array(paquete)
+			_buf_por_id[id] = buf
+			_drenar(id, true)
+			if not _conexiones_ws.has(id):
+				break
+
 
 func _quitar(id: int) -> void:
 	if _conexiones.has(id):
@@ -407,6 +515,12 @@ func _quitar(id: int) -> void:
 		if c != null:
 			c.disconnect_from_host()
 		_conexiones.erase(id)
+	if _conexiones_ws.has(id):
+		var ws: WebSocketPeer = _conexiones_ws[id]
+		if ws != null:
+			ws.close()
+		_conexiones_ws.erase(id)
+	_ws_bienvenida_enviada.erase(id)
 	_buf_por_id.erase(id)
 	_ultimo_paquete.erase(id)
 	if jugadores.erase(id):
@@ -489,6 +603,9 @@ func _serializar_jugadores() -> Array:
 # ---------------------------------------------------------------- cliente
 
 func _poll_cliente() -> void:
+	if _cliente_ws != null:
+		_poll_cliente_websocket()
+		return
 	if _cliente == null:
 		return
 
@@ -521,6 +638,35 @@ func _poll_cliente() -> void:
 	_ultimo_paquete[0] = Time.get_ticks_msec()
 	_buf_cli.append_array(res[1])
 	_drenar(0, false)
+
+func _poll_cliente_websocket() -> void:
+	_cliente_ws.poll()
+	var estado_ws := _cliente_ws.get_ready_state()
+	if estado_ws == WebSocketPeer.STATE_CLOSED:
+		if estado != Estado.DESCONECTADO:
+			error_ultimo = "Se cerró la conexión WebSocket"
+			desconectar()
+		return
+	if estado_ws != WebSocketPeer.STATE_OPEN:
+		return
+
+	if estado == Estado.CONECTANDO:
+		estado = Estado.CONECTADO
+		_ultimo_paquete[0] = Time.get_ticks_msec()
+		_enviar_servidor({"t": "hola", "nombre": nombre_local, "foto": foto_local, "version": VERSION_PROTOCOLO})
+		estado_cambiado.emit()
+
+	while _cliente_ws.get_available_packet_count() > 0:
+		var paquete := _cliente_ws.get_packet()
+		if _cliente_ws.was_string_packet():
+			error_ultimo = "El servidor WebSocket envió un paquete de texto inesperado"
+			desconectar()
+			return
+		_ultimo_paquete[0] = Time.get_ticks_msec()
+		_buf_cli.append_array(paquete)
+		_drenar(0, false)
+		if estado == Estado.DESCONECTADO:
+			return
 
 
 func _procesar_mensaje_cliente(msg: Dictionary) -> void:
@@ -647,7 +793,7 @@ func _drenar(id: int, es_servidor: bool) -> void:
 			continue
 		if es_servidor:
 			_procesar_mensaje(id, datos)
-			if not _conexiones.has(id):
+			if not _conexiones.has(id) and not _conexiones_ws.has(id):
 				return
 		else:
 			_procesar_mensaje_cliente(datos)
@@ -684,7 +830,11 @@ func _enviar_latido() -> void:
 func _verificar_timeouts() -> void:
 	var ahora := Time.get_ticks_msec()
 	if es_host:
-		for id in _conexiones.keys():
+		for id in _conexiones.keys().duplicate():
+			var ultimo := int(_ultimo_paquete.get(id, ahora))
+			if (ahora - ultimo) / 1000.0 > TIMEOUT_SEG:
+				_quitar(id)
+		for id in _conexiones_ws.keys().duplicate():
 			var ultimo := int(_ultimo_paquete.get(id, ahora))
 			if (ahora - ultimo) / 1000.0 > TIMEOUT_SEG:
 				_quitar(id)
@@ -704,18 +854,28 @@ func _enviar_todos(msg: Dictionary) -> void:
 		if c.get_status() != StreamPeerTCP.STATUS_CONNECTED:
 			continue
 		c.put_data(paquete)
+	for id in _conexiones_ws.keys():
+		var ws: WebSocketPeer = _conexiones_ws[id]
+		if ws != null and ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+			ws.put_packet(paquete)
 
 
 func _enviar_a(id: int, msg: Dictionary) -> void:
 	var c: StreamPeerTCP = _conexiones.get(id, null)
-	if c == null:
+	if c != null:
+		if c.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+			c.put_data(_empaquetar(msg))
 		return
-	if c.get_status() != StreamPeerTCP.STATUS_CONNECTED:
-		return
-	c.put_data(_empaquetar(msg))
+	var ws: WebSocketPeer = _conexiones_ws.get(id, null)
+	if ws != null and ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+		ws.put_packet(_empaquetar(msg))
 
 
 func _enviar_servidor(msg: Dictionary) -> void:
+	if _cliente_ws != null:
+		if _cliente_ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+			_cliente_ws.put_packet(_empaquetar(msg))
+		return
 	if _cliente == null:
 		return
 	if _cliente.get_status() != StreamPeerTCP.STATUS_CONNECTED:

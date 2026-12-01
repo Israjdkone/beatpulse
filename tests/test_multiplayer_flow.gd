@@ -155,7 +155,7 @@ SliderTickRate:1
 	root.add_child(client)
 	host.nombre_local = "Host de prueba"
 	client.nombre_local = "Cliente de prueba"
-	if not host.hostear(0):
+	if not host.hostear(0, 0):
 		push_error("No se pudo abrir un puerto TCP temporal para la prueba")
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(ruta_mapa))
 		quit(1)

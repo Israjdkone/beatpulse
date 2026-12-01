@@ -14,6 +14,20 @@ func _initialize():
 			quit(1)
 			return
 
+	var websocket: Dictionary = net.call("_parsear_endpoint", "wss://juego.lecthorium.com", 27015)
+	if not websocket.get("valido", false) or not websocket.get("websocket", false) or websocket.get("host") != "wss://juego.lecthorium.com":
+		push_error("No se reconoció la URL WebSocket segura")
+		net.free()
+		quit(1)
+		return
+
+	websocket = net.call("_parsear_endpoint", "ws://localhost:27016/test", 27015)
+	if not websocket.get("valido", false) or not websocket.get("websocket", false):
+		push_error("No se reconoció una URL WebSocket local con ruta")
+		net.free()
+		quit(1)
+		return
+
 	var invalido: Dictionary = net.call("_parsear_endpoint", "relay.example.net:70000", 27015)
 	if invalido.get("valido", true):
 		push_error("Se aceptó un puerto fuera de rango")
