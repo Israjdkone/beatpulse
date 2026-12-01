@@ -1,6 +1,7 @@
 extends Node2D
 
 const EntradaMgr = preload("res://entrada_juego.gd")
+const SHADER_MASCARA_SLIDER = preload("res://shaders/slider_mask.gdshader")
 
 signal nota_resuelta(puntos: int, texto: String, pos: Vector2, combo_antes: int, es_slider: bool)
 signal slider_tick(pos: Vector2, nota: Node2D, es_cabeza: bool, es_bono: bool)
@@ -11,6 +12,7 @@ signal spinner_iniciado(nota: Node2D)
 signal spinner_limpiado
 
 const VELOCIDAD_MAX_SPINNER_RPM: float = 477.0
+const DURACION_FADE_HIDDEN: float = 0.4
 
 static var tex_interior: ImageTexture
 static var tex_borde: ImageTexture
@@ -25,6 +27,7 @@ var combo_set_id: int = -1
 var combo_set_object_index: int = 0
 var combo_set_size: int = 1
 var es_ultimo_objeto_combo: bool = false
+var mod_hidden: bool = false
 
 var es_slider: bool = false
 var puntos_slider: PackedVector2Array = PackedVector2Array()
@@ -97,8 +100,11 @@ var alpha_entrada: float = 0.0
 var alpha_cabeza: float = 1.0
 var escala_cabeza: float = 1.0
 var offset_y_cabeza: float = 0.0
-var grupo_slider: CanvasGroup
-var cuerpo_slider: Node2D
+var opacidad_hidden: float = 1.0
+var trazo_slider: Sprite2D
+var _viewport_mascara_slider: SubViewport
+var _viewport_textura_slider: SubViewport
+var _material_mascara_slider: ShaderMaterial
 var col_slider_borde: Color = Color.WHITE
 var col_slider_relleno: Color = Color.BLACK
 
@@ -148,6 +154,7 @@ var _digitos_ok: bool = false
 var _overlap_digitos: float = 0.0
 var _skin_personalizada: bool = false
 var _largo_slider: float = 0.0
+var _opacidad_slider_aplicada: float = -1.0
 var _distancias_acumuladas_slider: PackedFloat64Array = PackedFloat64Array()
 
 func _tex_de(datos) -> Texture2D:
@@ -187,24 +194,16 @@ func _ready():
 	if es_slider and puntos_slider.size() >= 2:
 		var sm = SkinManager.instancia
 		col_slider_borde = Color(1.0, 1.0, 1.0, 1.0)
-		col_slider_relleno = Color(color_combo.r * 0.36, color_combo.g * 0.36, color_combo.b * 0.36, 1.0)
+		col_slider_relleno = Color.WHITE
 		if sm != null and sm.es_skin_personalizada:
-			col_slider_borde = Color(sm.color_borde_slider.r, sm.color_borde_slider.g, sm.color_borde_slider.b, 1.0)
+			col_slider_borde = sm.color_borde_slider
 			if sm.tiene_track_override:
-				col_slider_relleno = Color(sm.color_track_slider.r, sm.color_track_slider.g, sm.color_track_slider.b, 1.0)
+				col_slider_relleno = sm.color_track_slider
 				
-		grupo_slider = CanvasGroup.new()
-		grupo_slider.fit_margin = radio + 14.0
-		grupo_slider.clear_margin = radio + 14.0
-		grupo_slider.show_behind_parent = true
-		grupo_slider.self_modulate = Color(1.0, 1.0, 1.0, 0.0)
-		add_child(grupo_slider)
-		
-		cuerpo_slider = Node2D.new()
-		grupo_slider.add_child(cuerpo_slider)
-		cuerpo_slider.add_child(_crear_trazo_slider(radio * 2.0, col_slider_borde))
-		cuerpo_slider.add_child(_crear_trazo_slider(radio * 1.72, col_slider_relleno.darkened(0.22)))
-		cuerpo_slider.add_child(_crear_trazo_slider(radio * 1.12, col_slider_relleno.lightened(0.10)))
+		trazo_slider = _crear_trazo_slider()
+		trazo_slider.show_behind_parent = true
+		trazo_slider.visible = false
+		add_child(trazo_slider)
 
 func _precalcular_distancias_slider():
 	_distancias_acumuladas_slider.clear()
@@ -214,16 +213,128 @@ func _precalcular_distancias_slider():
 		_largo_slider += puntos_slider[i - 1].distance_to(puntos_slider[i])
 		_distancias_acumuladas_slider.append(_largo_slider)
 
-func _crear_trazo_slider(ancho: float, color: Color) -> Line2D:
+func _crear_trazo_slider() -> Sprite2D:
+	var puntos_trazo = puntos_slider_visual if puntos_slider_visual.size() >= 2 else puntos_slider
+	var limites = Rect2(puntos_trazo[0], Vector2.ZERO)
+	for punto in puntos_trazo:
+		limites = limites.expand(punto)
+	var margen = radio + 2.0
+	limites = limites.grow(margen)
+	var tamano = Vector2i(
+		maxi(1, ceili(limites.size.x)),
+		maxi(1, ceili(limites.size.y))
+	)
+
+	_viewport_mascara_slider = _crear_viewport_slider(tamano)
+
+	var contenedor_trazo = Node2D.new()
+	_viewport_mascara_slider.add_child(contenedor_trazo)
+	var ancho_borde = maxf(radio * 0.128, 1.0)
+	var linea_exterior = _crear_linea_mascara_slider(
+		puntos_trazo, -limites.position, radio, Color(1.0, 0.0, 0.0, 1.0)
+	)
+	var linea_interior = _crear_linea_mascara_slider(
+		puntos_trazo,
+		-limites.position,
+		maxf(radio - ancho_borde, 0.5),
+		Color(0.0, 1.0, 0.0, 1.0)
+	)
+	contenedor_trazo.add_child(linea_exterior)
+	contenedor_trazo.add_child(linea_interior)
+	for extremo in [puntos_trazo[0], puntos_trazo[-1]]:
+		contenedor_trazo.add_child(
+			_crear_circulo_mascara_slider(
+				extremo - limites.position, radio, Color(1.0, 0.0, 0.0, 1.0)
+			)
+		)
+		contenedor_trazo.add_child(
+			_crear_circulo_mascara_slider(
+				extremo - limites.position,
+				maxf(radio - ancho_borde, 0.5),
+				Color(0.0, 1.0, 0.0, 1.0)
+			)
+		)
+
+	if _tex_sliderb != null:
+		_viewport_textura_slider = _crear_viewport_slider(tamano)
+		var contenedor_textura = Node2D.new()
+		_viewport_textura_slider.add_child(contenedor_textura)
+		var linea_textura = Line2D.new()
+		linea_textura.points = puntos_trazo
+		linea_textura.position = -limites.position
+		linea_textura.width = maxf(radio - ancho_borde, 0.5) * 2.0
+		linea_textura.antialiased = true
+		linea_textura.joint_mode = Line2D.LINE_JOINT_ROUND
+		linea_textura.begin_cap_mode = Line2D.LINE_CAP_ROUND
+		linea_textura.end_cap_mode = Line2D.LINE_CAP_ROUND
+		linea_textura.texture = _tex_sliderb
+		linea_textura.texture_mode = Line2D.LINE_TEXTURE_TILE
+		linea_textura.default_color = Color.WHITE
+		contenedor_textura.add_child(linea_textura)
+
+	var sprite = Sprite2D.new()
+	sprite.centered = false
+	sprite.position = limites.position
+	sprite.texture = _viewport_mascara_slider.get_texture()
+	sprite.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	var material = ShaderMaterial.new()
+	material.shader = SHADER_MASCARA_SLIDER
+	material.set_shader_parameter("slider_border_color", col_slider_borde)
+	material.set_shader_parameter("slider_track_color", col_slider_relleno)
+	material.set_shader_parameter("track_alpha", 0.18)
+	material.set_shader_parameter("global_alpha", 0.0)
+	if _viewport_textura_slider != null:
+		material.set_shader_parameter("slider_body_texture", _viewport_textura_slider.get_texture())
+		material.set_shader_parameter("use_slider_body_texture", true)
+	_material_mascara_slider = material
+	sprite.material = material
+	return sprite
+
+func _crear_viewport_slider(tamano: Vector2i) -> SubViewport:
+	var viewport = SubViewport.new()
+	viewport.size = tamano
+	viewport.transparent_bg = true
+	viewport.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	viewport.disable_3d = true
+	add_child(viewport)
+	return viewport
+
+func _crear_linea_mascara_slider(
+	puntos: PackedVector2Array, desplazamiento: Vector2, radio_linea: float, color_mascara: Color
+) -> Line2D:
 	var linea = Line2D.new()
-	linea.points = puntos_slider_visual if puntos_slider_visual.size() >= 2 else puntos_slider
-	linea.width = ancho
-	linea.default_color = color
+	linea.points = puntos
+	linea.position = desplazamiento
+	linea.width = radio_linea * 2.0
 	linea.antialiased = true
-	linea.joint_mode = Line2D.LINE_JOINT_SHARP
-	linea.begin_cap_mode = Line2D.LINE_CAP_ROUND
-	linea.end_cap_mode = Line2D.LINE_CAP_ROUND
+	linea.joint_mode = Line2D.LINE_JOINT_ROUND
+	linea.begin_cap_mode = Line2D.LINE_CAP_NONE
+	linea.end_cap_mode = Line2D.LINE_CAP_NONE
+	linea.default_color = color_mascara
+	linea.material = _crear_material_mascara_slider()
 	return linea
+
+func _crear_circulo_mascara_slider(
+	centro: Vector2, radio_circulo: float, color_mascara: Color
+) -> Polygon2D:
+	var circulo = Polygon2D.new()
+	var puntos_circulo = PackedVector2Array()
+	const SEGMENTOS_CIRCULO = 64
+	for i in range(SEGMENTOS_CIRCULO):
+		var angulo = TAU * float(i) / float(SEGMENTOS_CIRCULO)
+		puntos_circulo.append(Vector2(cos(angulo), sin(angulo)) * radio_circulo)
+	circulo.position = centro
+	circulo.polygon = puntos_circulo
+	circulo.color = color_mascara
+	circulo.antialiased = true
+	circulo.material = _crear_material_mascara_slider()
+	return circulo
+
+func _crear_material_mascara_slider() -> CanvasItemMaterial:
+	var material = CanvasItemMaterial.new()
+	material.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	return material
 
 func dibujar_circulo_suave(centro: Vector2, rad: float, col_in: Color, col_bd: Color):
 	var r_tex = rad * (128.0 / 118.0)
@@ -320,7 +431,7 @@ func _draw():
 		# que el slider terminara antes de tiempo y la cola puntuara mal.
 		var ciclo = prog_total * float(repeticiones)
 		var tramo = mini(int(floor(ciclo)), repeticiones - 1)
-			
+
 		if tramo < repeticiones - 1:
 			var n = puntos_slider.size()
 			if tramo % 2 == 0:
@@ -330,19 +441,32 @@ func _draw():
 				
 		if tiempo_actual >= tiempo_objetivo and duracion_slider > 0.0:
 			var pos_bola = obtener_posicion_slider_progreso(prog_total)
+			var alpha_slider := alpha_entrada * opacidad_hidden
 			if _tex_sliderb != null:
 				var r_b = radio * (128.0 / 118.0) * 0.92
-				draw_texture_rect(_tex_sliderb, Rect2(pos_bola - Vector2(r_b, r_b), Vector2(r_b * 2.0, r_b * 2.0)), false, Color(1, 1, 1, alpha_entrada))
+				draw_texture_rect(_tex_sliderb, Rect2(pos_bola - Vector2(r_b, r_b), Vector2(r_b * 2.0, r_b * 2.0)), false, Color(1, 1, 1, alpha_slider))
 			else:
-				dibujar_circulo_suave(pos_bola, radio * 0.92, Color(1, 1, 1, 0.35), Color(1, 1, 1, 0.95))
+				dibujar_circulo_suave(
+					pos_bola,
+					radio * 0.92,
+					Color(1, 1, 1, 0.35 * alpha_slider),
+					Color(1, 1, 1, 0.95 * alpha_slider)
+				)
 			if siguiendo_slider:
 				if _tex_sliderfollowcircle != null:
 					var r_fc = radio * 2.0
-					draw_texture_rect(_tex_sliderfollowcircle, Rect2(pos_bola - Vector2(r_fc, r_fc), Vector2(r_fc * 2.0, r_fc * 2.0)), false, Color(1, 1, 1, 0.9))
+					draw_texture_rect(
+						_tex_sliderfollowcircle,
+						Rect2(pos_bola - Vector2(r_fc, r_fc), Vector2(r_fc * 2.0, r_fc * 2.0)),
+						false,
+						Color(1, 1, 1, 0.9 * alpha_slider)
+					)
 				else:
-					dibujar_aro_suave(pos_bola, radio * 1.85, Color(1.0, 0.9, 0.4, 0.75))
+					dibujar_aro_suave(
+						pos_bola, radio * 1.85, Color(1.0, 0.9, 0.4, 0.75 * alpha_slider)
+					)
 
-	var a_final = alpha_entrada * alpha_cabeza
+	var a_final = alpha_entrada * alpha_cabeza * opacidad_hidden
 	if a_final > 0.01:
 		var centro = Vector2(0.0, offset_y_cabeza)
 		var r_actual = radio * escala_cabeza
@@ -356,7 +480,7 @@ func _draw():
 		
 		dibujar_numero_combo(centro, r_actual, a_final)
 		
-		if not cabeza_resuelta:
+		if not cabeza_resuelta and not mod_hidden:
 			var progreso = clamp(1.0 - ((tiempo_objetivo - tiempo_actual) / tiempo_aparicion), 0.0, 1.2)
 			var radio_aro = lerp(radio * 3.0, radio, min(progreso, 1.0))
 			dibujar_aro_suave(centro, radio_aro, Color(color_combo.r, color_combo.g, color_combo.b, 0.92 * a_final) if _skin_personalizada else Color(1.0, 0.88, 0.35, 0.92 * a_final), true)
@@ -387,7 +511,12 @@ func dibujar_flecha_retorno(centro: Vector2, dir: Vector2):
 	if _tex_reversearrow != null:
 		var tam_ra = radio * 1.15
 		draw_set_transform(centro, dir.angle(), Vector2.ONE)
-		draw_texture_rect(_tex_reversearrow, Rect2(-tam_ra * 0.5, -tam_ra * 0.5, tam_ra, tam_ra), false, Color(1, 1, 1, alpha_entrada))
+		draw_texture_rect(
+			_tex_reversearrow,
+			Rect2(-tam_ra * 0.5, -tam_ra * 0.5, tam_ra, tam_ra),
+			false,
+			Color(1, 1, 1, alpha_entrada * opacidad_hidden)
+		)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		return
 	var perp = Vector2(-dir.y, dir.x)
@@ -462,10 +591,17 @@ func _posicion_evento_en_canvas(posicion_evento: Vector2) -> Vector2:
 func actualizar(t_musica: float):
 	var dt = max(0.0, t_musica - tiempo_actual)
 	tiempo_actual = t_musica
+	opacidad_hidden = _calcular_opacidad_hidden(tiempo_actual)
 	var progreso = 1.0 - ((tiempo_objetivo - tiempo_actual) / max(tiempo_aparicion, 0.01))
 	alpha_entrada = clamp(progreso / 0.35, 0.0, 1.0)
-	if grupo_slider != null:
-		grupo_slider.self_modulate.a = alpha_entrada * 0.72
+	if trazo_slider != null:
+		var mostrar_trazo = alpha_entrada * opacidad_hidden > 0.01
+		if trazo_slider.visible != mostrar_trazo:
+			trazo_slider.visible = mostrar_trazo
+		var opacidad_slider = alpha_entrada * opacidad_hidden
+		if not is_equal_approx(_opacidad_slider_aplicada, opacidad_slider):
+			_material_mascara_slider.set_shader_parameter("global_alpha", opacidad_slider)
+			_opacidad_slider_aplicada = opacidad_slider
 	queue_redraw()
 	
 	if finalizado:
@@ -588,7 +724,22 @@ func actualizar(t_musica: float):
 			emit_signal("nota_resuelta", valor_cola, texto_cola, pos_final, combo_antes_slider, true)
 			desvanecer_y_borrar()
 
+func _calcular_opacidad_hidden(tiempo: float) -> float:
+	if not mod_hidden:
+		return 1.0
+	return clampf(
+		(tiempo_objetivo - tiempo) / DURACION_FADE_HIDDEN,
+		0.0,
+		1.0
+	)
+
 func _input(event):
+	if event is InputEventMouseMotion:
+		return
+	if event is InputEventScreenDrag:
+		if event.index == dedo_activo:
+			pos_dedo = _posicion_evento_en_canvas(event.position)
+		return
 	var e = EntradaMgr.instancia
 	if e == null:
 		return
@@ -620,11 +771,6 @@ func _input(event):
 		elif es_slider and cabeza_resuelta and pos_ev.distance_to(global_position) <= radio * 2.5:
 			dedo_activo = idx
 			pos_dedo = pos_ev
-	elif event is InputEventScreenDrag or event is InputEventMouseMotion:
-		var idx2 = event.index if event is InputEventScreenDrag else -1
-		if idx2 == dedo_activo:
-			pos_dedo = _posicion_evento_en_canvas(event.position)
-
 	if cabeza_resuelta or es_spinner:
 		return
 	

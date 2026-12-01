@@ -2,11 +2,24 @@ extends SceneTree
 
 const EntradaScript = preload("res://entrada_juego.gd")
 const NotaScript = preload("res://nota.gd")
+const CursorScript = preload("res://cursor_osu.gd")
 
 func _initialize():
 	call_deferred("_ejecutar")
 
 func _ejecutar():
+	var cursor = CursorScript.new()
+	for i in range(CursorScript.MAX_PUNTOS_ESTELA + 20):
+		cursor._agregar_punto_estela(Vector2(i * 4.0, 0.0))
+	if (
+		cursor.estela_puntos.size() != CursorScript.MAX_PUNTOS_ESTELA
+		or cursor.estela_puntos[0] != Vector2(80.0, 0.0)
+	):
+		push_error("La estela del cursor no limita las muestras mas antiguas")
+		quit(1)
+		return
+	cursor.free()
+
 	root.canvas_transform = Transform2D(0.0, Vector2(1.2, 1.2), 0.0, Vector2(24, 12))
 	var entrada = EntradaScript.new()
 	root.add_child(entrada)

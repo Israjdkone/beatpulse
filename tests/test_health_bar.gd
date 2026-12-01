@@ -1,5 +1,8 @@
 extends SceneTree
 
+const TEXTURA_PASS_DEFAULT = preload("res://assets/judgements/selection-pass.svg")
+const TEXTURA_FAIL_DEFAULT = preload("res://assets/judgements/selection-fail.svg")
+
 func _initialize():
 	call_deferred("_ejecutar")
 
@@ -9,6 +12,8 @@ func _ejecutar():
 	await process_frame
 
 	var barra: TextureProgressBar = game.get("barra_vida")
+	var pista: Panel = game.get("pista_barra_vida")
+	var fondo: TextureRect = game.get("fondo_barra_vida")
 	var skin_manager = game.get("skin_manager")
 	skin_manager.cargar_skin("Default")
 	game.call("aplicar_configuracion_visual")
@@ -20,6 +25,44 @@ func _ejecutar():
 		push_error("La barra de vida debe respetar la posición superior izquierda de osu!")
 		quit(1)
 		return
+	var estilo_pista := pista.get_theme_stylebox("panel") as StyleBoxFlat
+	if (
+		fondo.visible
+		or fondo.texture != null
+		or not pista.visible
+		or estilo_pista == null
+		or estilo_pista.bg_color.a >= 0.5
+		or estilo_pista.corner_radius_top_left < 1
+	):
+		push_error("La barra predeterminada mostró un recuadro opaco en vez de una pista estilizada")
+		quit(1)
+		return
+	if (
+		barra.texture_progress == null
+		or barra.texture_progress.get_size() != barra.size
+		or barra.modulate.g <= barra.modulate.r
+	):
+		push_error("El relleno predeterminado no se estiró para representar la vida actual")
+		quit(1)
+		return
+
+	var pixel_relleno := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+	pixel_relleno.fill(Color.WHITE)
+	skin_manager.texturas["scorebar-colour"] = {
+		"tex": ImageTexture.create_from_image(pixel_relleno),
+		"hd": false
+	}
+	game.call("aplicar_configuracion_visual")
+	if (
+		barra.size.x <= 300.0
+		or barra.texture_progress.get_size() != barra.size
+		or not is_equal_approx(float(barra.value), 100.0)
+	):
+		push_error("Una textura scorebar-colour de 1x1 hizo parecer vacía la barra")
+		quit(1)
+		return
+	skin_manager.cargar_skin("Default")
+	game.call("aplicar_configuracion_visual")
 
 	var textura_fondo = ImageTexture.create_from_image(Image.create(8, 8, false, Image.FORMAT_RGBA8))
 	var textura_relleno = ImageTexture.create_from_image(Image.create(1000, 200, false, Image.FORMAT_RGBA8))
@@ -30,6 +73,10 @@ func _ejecutar():
 	game.call("aplicar_configuracion_visual")
 	if game.get("fondo_barra_vida").texture != textura_fondo:
 		push_error("La barra no aplicó la textura de fondo de la skin")
+		quit(1)
+		return
+	if pista.visible or not fondo.visible:
+		push_error("La barra no priorizó el fondo de la skin sobre la pista predeterminada")
 		quit(1)
 		return
 	if barra.texture_progress == null or barra.texture_progress.get_size() != barra.size:
@@ -59,8 +106,8 @@ func _ejecutar():
 	game.call("aplicar_configuracion_visual")
 	game.set("vida_hud_mostrada", 100.0)
 	game.call("_actualizar_barra_vida")
-	if barra.texture_progress == null or game.get("fondo_barra_vida").texture == null:
-		push_error("La barra no restauró el relleno de respaldo")
+	if barra.texture_progress == null or fondo.texture != null or fondo.visible or not pista.visible:
+		push_error("La barra no restauró el relleno y la pista estilizada de respaldo")
 		quit(1)
 		return
 
@@ -104,6 +151,159 @@ func _ejecutar():
 		quit(1)
 		return
 
+	var vida_antes_evento: float = game.get("vida_actual")
+	var imagen_evento: TextureRect = game.get("img_evento_descanso")
+	var contenedor_evento: Control = game.get("contenedor_evento_descanso")
+	var panel_evento: PanelContainer = game.get("panel_evento_descanso")
+	var etiqueta_evento: Label = game.get("lbl_estado_evento_descanso")
+	var descansos_multiples: Array[Vector2] = [
+		Vector2(8.0, 12.0),
+		Vector2(12.0, 18.0),
+		Vector2(20.0, 26.0),
+		Vector2(30.0, 36.0),
+		Vector2(40.0, 46.0),
+		Vector2(50.0, 56.0)
+	]
+	game.set("periodos_descanso", descansos_multiples)
+	game.set("vida_actual", 75.0)
+	game.call("_actualizar_evento_descanso", 10.1)
+	if game.get("tipo_evento_descanso") != "" or contenedor_evento.visible:
+		push_error("El evento de selección apareció en un descanso corto")
+		quit(1)
+		return
+
+	game.call("_actualizar_evento_descanso", 12.1)
+	if (
+		game.get("tipo_evento_descanso") != "pass"
+		or not contenedor_evento.visible
+		or not panel_evento.visible
+		or imagen_evento.texture != TEXTURA_PASS_DEFAULT
+		or etiqueta_evento.text != "PASSED"
+	):
+		push_error("El descanso largo no mostró el evento PASS al comenzar")
+		quit(1)
+		return
+
+	var ruta_skin_prueba := ProjectSettings.globalize_path("user://skins/beatpulse-break-selection-test")
+	DirAccess.make_dir_recursive_absolute(ruta_skin_prueba)
+	if (
+		textura_fondo.get_image().save_png(ruta_skin_prueba.path_join("section-pass.png")) != OK
+		or textura_marcador.get_image().save_png(ruta_skin_prueba.path_join("section-fail@2x.png")) != OK
+	):
+		push_error("No se pudieron preparar las imágenes de prueba para la skin de descansos")
+		quit(1)
+		return
+	skin_manager.cargar_skin("beatpulse-break-selection-test")
+	var datos_skin_pass: Dictionary = skin_manager.obtener_textura("section-pass")
+	if datos_skin_pass.get("tex") == null or datos_skin_pass.get("hd", true):
+		push_error("La skin no cargó section-pass desde su archivo")
+		quit(1)
+		return
+	if not imagen_evento.visible or imagen_evento.texture != datos_skin_pass["tex"]:
+		push_error("section-pass no aplicó la textura correspondiente de la skin")
+		quit(1)
+		return
+	if panel_evento.visible:
+		push_error("El banner del juego duplicó el contenido de section-pass")
+		quit(1)
+		return
+
+	game.set("vida_actual", 40.0)
+	game.call("_actualizar_evento_descanso", 20.1)
+	if (
+		game.get("tipo_evento_descanso") != "fail"
+		or panel_evento.visible
+		or etiqueta_evento.text != "FAILED"
+	):
+		push_error("El descanso largo no mostró el evento FAIL con menos del 50% de vida")
+		quit(1)
+		return
+	var datos_skin_fail: Dictionary = skin_manager.obtener_textura("section-fail")
+	if datos_skin_fail.get("tex") == null or not datos_skin_fail.get("hd", false):
+		push_error("La skin no cargó section-fail@2x desde su archivo")
+		quit(1)
+		return
+	if not imagen_evento.visible or imagen_evento.texture != datos_skin_fail["tex"]:
+		push_error("section-fail no aplicó la textura correspondiente de la skin")
+		quit(1)
+		return
+	game.call("_actualizar_evento_descanso", 21.3)
+	if not contenedor_evento.visible or contenedor_evento.modulate.a >= 1.0:
+		push_error("El evento de selección no se desvaneció al terminar su animación")
+		quit(1)
+		return
+	game.call("_actualizar_evento_descanso", 21.7)
+	if contenedor_evento.visible:
+		push_error("El evento de selección duró más que su animación breve")
+		quit(1)
+		return
+
+	game.set("vida_actual", 75.0)
+	game.call("_actualizar_evento_descanso", 30.1)
+	if (
+		game.get("tipo_evento_descanso") != "pass"
+		or not contenedor_evento.visible
+		or imagen_evento.texture != datos_skin_pass["tex"]
+	):
+		push_error("Un descanso posterior no volvió a mostrar PASS con la skin")
+		quit(1)
+		return
+
+	game.set("vida_actual", 50.0)
+	game.call("_actualizar_evento_descanso", 40.1)
+	if game.get("tipo_evento_descanso") != "" or contenedor_evento.visible:
+		push_error("El indicador del descanso se mostró justo en el 50% de vida")
+		quit(1)
+		return
+
+	game.set("vida_actual", 75.0)
+	game.call("_actualizar_evento_descanso", 50.1)
+	if not contenedor_evento.visible:
+		push_error("El evento PASS no apareció al inicio del descanso largo")
+		quit(1)
+		return
+	game.set("pausa_activa", true)
+	game.call("_process", 0.0)
+	if contenedor_evento.visible or game.get("tipo_evento_descanso") != "":
+		push_error("El evento de descanso se mantuvo sobre el menú de pausa")
+		quit(1)
+		return
+	game.set("pausa_activa", false)
+	game.call("_actualizar_evento_descanso", 50.2)
+	if contenedor_evento.visible:
+		push_error("El evento de descanso reapareció al cerrar el menú de pausa")
+		quit(1)
+		return
+
+	skin_manager.cargar_skin("Default")
+	game.set("vida_actual", 75.0)
+	game.call("_actualizar_evento_descanso", 12.1)
+	if (
+		not imagen_evento.visible
+		or imagen_evento.texture != TEXTURA_PASS_DEFAULT
+		or not panel_evento.visible
+		or etiqueta_evento.text != "PASSED"
+	):
+		push_error("La skin Default no mostró el icono PASS de respaldo")
+		quit(1)
+		return
+	game.set("vida_actual", 40.0)
+	game.call("_actualizar_evento_descanso", 20.1)
+	if (
+		not imagen_evento.visible
+		or imagen_evento.texture != TEXTURA_FAIL_DEFAULT
+		or not panel_evento.visible
+		or etiqueta_evento.text != "FAILED"
+	):
+		push_error("La skin Default no mostró el icono FAIL de respaldo")
+		quit(1)
+		return
+	game.set("vida_actual", vida_antes_evento)
+	game.call("_ocultar_evento_descanso")
+	DirAccess.remove_absolute(ruta_skin_prueba.path_join("section-pass.png"))
+	DirAccess.remove_absolute(ruta_skin_prueba.path_join("section-fail@2x.png"))
+	DirAccess.remove_absolute(ruta_skin_prueba)
+
 	game.call("_on_spinner_limpiado")
 	game.call("_animar_barra_vida", 0.03)
 	if not float(barra.value) > 55.0 or not float(barra.value) < 60.0:
@@ -124,7 +324,8 @@ func _ejecutar():
 			"es_spinner": false
 		})
 	game.set("notas_pendientes", notas_prueba)
-	game.set("periodos_descanso", [Vector2(12.0, 18.0)])
+	var descanso_drenaje: Array[Vector2] = [Vector2(12.0, 18.0)]
+	game.set("periodos_descanso", descanso_drenaje)
 	game.set("tiempo_primer_objeto", 2.0)
 	game.set("tiempo_fin_ultima_nota", 51.5)
 	game.set("tiempo_fin_mapa", 54.0)

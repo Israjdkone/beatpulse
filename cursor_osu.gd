@@ -7,11 +7,16 @@ var lienzo: Node2D
 var pos_cursor: Vector2 = Vector2.ZERO
 var angulo_cursor: float = 0.0
 var escala_clic: float = 1.0
-var estela: Array = [] # Array de {"pos": Vector2, "edad": float}
+var estela_puntos: PackedVector2Array = PackedVector2Array()
+var estela_edades: PackedFloat32Array = PackedFloat32Array()
+var _puntos_estela_dibujo: PackedVector2Array = PackedVector2Array()
+var _colores_estela_dibujo: PackedColorArray = PackedColorArray()
 var pausado: bool = false
 var ultimo_spawn_estela: Vector2 = Vector2.ZERO
 
 const VIDA_ESTELA = 0.22
+const DISTANCIA_ESTELA = 3.5
+const MAX_PUNTOS_ESTELA = 48
 
 func _ready():
 	layer = 100
@@ -82,17 +87,27 @@ func _process(delta: float):
 		
 	var usar_estela = sm == null or sm.estela_cursor
 	if usar_estela:
-		if ultimo_spawn_estela.distance_to(pos_actual) >= 3.5:
-			estela.append({"pos": pos_actual, "edad": 0.0})
-			ultimo_spawn_estela = pos_actual
-		for i in range(estela.size() - 1, -1, -1):
-			estela[i]["edad"] += delta
-			if estela[i]["edad"] >= VIDA_ESTELA:
-				estela.remove_at(i)
+		if ultimo_spawn_estela.distance_to(pos_actual) >= DISTANCIA_ESTELA:
+			_agregar_punto_estela(pos_actual)
+		for i in range(estela_edades.size() - 1, -1, -1):
+			estela_edades[i] += delta
+			if estela_edades[i] >= VIDA_ESTELA:
+				estela_edades.remove_at(i)
+				estela_puntos.remove_at(i)
 	else:
-		estela.clear()
+		estela_edades.clear()
+		estela_puntos.clear()
+		ultimo_spawn_estela = pos_actual
 		
 	lienzo.queue_redraw()
+
+func _agregar_punto_estela(posicion: Vector2) -> void:
+	estela_puntos.append(posicion)
+	estela_edades.append(0.0)
+	if estela_puntos.size() > MAX_PUNTOS_ESTELA:
+		estela_puntos.remove_at(0)
+		estela_edades.remove_at(0)
+	ultimo_spawn_estela = posicion
 
 func _notification(que: int):
 	if que == NOTIFICATION_APPLICATION_FOCUS_IN or que == NOTIFICATION_WM_WINDOW_FOCUS_IN:
@@ -129,17 +144,27 @@ func _on_dibujar():
 	
 	# 1. Estela del cursor
 	if sm == null or sm.estela_cursor:
-		for pt in estela:
-			var f = 1.0 - clamp(pt["edad"] / VIDA_ESTELA, 0.0, 1.0)
-			if tex_trail != null:
+		if tex_trail != null:
+			for i in range(estela_puntos.size()):
+				var f = 1.0 - clamp(estela_edades[i] / VIDA_ESTELA, 0.0, 1.0)
 				var tex: Texture2D = tex_trail["tex"]
 				var mult_hd = 0.5 if tex_trail["hd"] else 1.0
 				var sz = tex.get_size() * mult_hd * tam_cfg * (0.65 + 0.35 * f)
-				var rect = Rect2(pt["pos"] - sz * 0.5, sz)
+				var rect = Rect2(estela_puntos[i] - sz * 0.5, sz)
 				lienzo.draw_texture_rect(tex, rect, false, Color(1, 1, 1, f * 0.55))
-			else:
-				var r_est = 9.0 * tam_cfg * f
-				lienzo.draw_circle(pt["pos"], r_est, Color(0.30, 0.85, 1.0, f * 0.32))
+		elif estela_puntos.size() >= 2:
+			_puntos_estela_dibujo.clear()
+			_colores_estela_dibujo.clear()
+			for i in range(estela_puntos.size()):
+				var f = 1.0 - clamp(estela_edades[i] / VIDA_ESTELA, 0.0, 1.0)
+				_puntos_estela_dibujo.append(estela_puntos[i])
+				_colores_estela_dibujo.append(Color(0.30, 0.85, 1.0, f * 0.32))
+			lienzo.draw_polyline_colors(
+				_puntos_estela_dibujo, _colores_estela_dibujo, maxf(12.0 * tam_cfg, 1.0), true
+			)
+		elif estela_puntos.size() == 1:
+			var f = 1.0 - clamp(estela_edades[0] / VIDA_ESTELA, 0.0, 1.0)
+			lienzo.draw_circle(estela_puntos[0], 9.0 * tam_cfg * f, Color(0.30, 0.85, 1.0, f * 0.32))
 				
 	# 2. Cursor principal
 	if tex_cursor != null:

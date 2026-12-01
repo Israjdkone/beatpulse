@@ -377,12 +377,15 @@ func cargar_skin(nombre_skin: String):
 		"ranking-x", "ranking-xh", "ranking-s", "ranking-sh",
 		"ranking-a", "ranking-b", "ranking-c", "ranking-d",
 		"ranking-300", "ranking-300g", "ranking-300k", "ranking-100", "ranking-100k", "ranking-50", "ranking-miss",
-		"fail-background", "section-fail",
+		"fail-background", "menu-background", "section-pass", "section-fail", "selection-pass", "selection-fail",
 		"pause-overlay", "pause-continue", "pause-retry", "pause-back",
 		"hit300", "hit300g", "hit300k", "hit100", "hit100k", "hit50", "hit0"
 	]
 	for clave in claves_tex:
-		texturas[clave] = _cargar_textura_skin(mapa_archivos, clave)
+		var datos_textura = _cargar_textura_skin(mapa_archivos, clave)
+		if clave in ["section-pass", "section-fail"] and datos_textura != null:
+			datos_textura["tex"] = _centrar_ilustracion_evento(datos_textura["tex"])
+		texturas[clave] = datos_textura
 		
 	var sliderb = _cargar_textura_skin(mapa_archivos, "sliderb0")
 	if sliderb == null:
@@ -507,16 +510,22 @@ func _parsear_color_rgb(valor: String) -> Color:
 	return Color(r, g, b, a)
 
 func _cargar_textura_skin(mapa: Dictionary, nombre_base: String):
-	var clave_hd = (nombre_base + "@2x.png").to_lower()
-	var clave_sd = (nombre_base + ".png").to_lower()
 	var ruta = ""
 	var es_hd = false
-	if mapa.has(clave_hd):
-		ruta = mapa[clave_hd]
-		es_hd = true
-	elif mapa.has(clave_sd):
-		ruta = mapa[clave_sd]
-	else:
+	var extensiones := [".png", ".jpg", ".jpeg", ".bmp", ".webp"]
+	for extension in extensiones:
+		var clave_hd: String = (nombre_base + "@2x" + extension).to_lower()
+		if mapa.has(clave_hd):
+			ruta = mapa[clave_hd]
+			es_hd = true
+			break
+	if ruta.is_empty():
+		for extension in extensiones:
+			var clave_sd: String = (nombre_base + extension).to_lower()
+			if mapa.has(clave_sd):
+				ruta = mapa[clave_sd]
+				break
+	if ruta.is_empty():
 		return null
 		
 	var img = Image.new()
@@ -533,6 +542,48 @@ func _cargar_textura_skin(mapa: Dictionary, nombre_base: String):
 		if err != OK:
 			return null
 	return {"tex": ImageTexture.create_from_image(img), "hd": es_hd}
+
+func _centrar_ilustracion_evento(textura: Texture2D) -> Texture2D:
+	# Center detached upper artwork while keeping the skin's lower banner in place.
+	var imagen := textura.get_image()
+	if (
+		imagen == null
+		or imagen.is_empty()
+		or imagen.get_width() < 128
+		or imagen.get_height() < 128
+	):
+		return textura
+	var alto_region := mini(imagen.get_height(), int(float(imagen.get_height()) * 0.65))
+	var minimo_x := imagen.get_width()
+	var minimo_y := alto_region
+	var maximo_x := -1
+	var maximo_y := -1
+	for y in range(alto_region):
+		for x in range(imagen.get_width()):
+			if imagen.get_pixel(x, y).a < 0.1:
+				continue
+			minimo_x = mini(minimo_x, x)
+			minimo_y = mini(minimo_y, y)
+			maximo_x = maxi(maximo_x, x)
+			maximo_y = maxi(maximo_y, y)
+	if maximo_x < minimo_x:
+		return textura
+	var ancho_region := maximo_x - minimo_x + 1
+	var centro_region := (float(minimo_x) + float(maximo_x) + 1.0) * 0.5
+	if (
+		float(ancho_region) >= float(imagen.get_width()) * 0.6
+		or absf(centro_region - float(imagen.get_width()) * 0.5) < float(imagen.get_width()) * 0.12
+	):
+		return textura
+
+	var region_rect := Rect2i(minimo_x, minimo_y, ancho_region, maximo_y - minimo_y + 1)
+	var region := imagen.get_region(region_rect)
+	var destino_x := roundi((float(imagen.get_width()) - float(ancho_region)) * 0.5)
+	for y in range(region_rect.position.y, region_rect.end.y):
+		for x in range(region_rect.position.x, region_rect.end.x):
+			imagen.set_pixel(x, y, Color.TRANSPARENT)
+	imagen.blit_rect(region, region.get_used_rect(), Vector2i(destino_x, minimo_y))
+	return ImageTexture.create_from_image(imagen)
 
 func _cargar_audio_skin(mapa: Dictionary, nombre_base: String) -> AudioStream:
 	for ext in [".wav", ".ogg", ".mp3"]:

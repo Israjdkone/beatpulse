@@ -25,6 +25,10 @@ window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 window/handheld/orientation=1
 
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/beatpulse_android_video/plugin.cfg")
+
 [physics]
 
 3d/physics_engine="Jolt Physics"
@@ -36,7 +40,3 @@ rendering_device/driver.android="opengl3"
 renderer/rendering_method="mobile"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/vram_compression/import_etc2_astc=true
-
-[editor_plugins]
-
-enabled=PackedStringArray("res://addons/beatpulse_android_video/plugin.cfg")

@@ -51,15 +51,21 @@ func _ejecutar():
 		quit(1)
 		return
 	if (
-		game.get("fondo_derrota_skin").texture != textura_fallo
-		or game.get("imagen_derrota_skin").texture != textura_seccion
+		game.get("fondo_derrota_skin").texture != null
+		or game.get("fondo_derrota_skin").visible
+		or game.get("imagen_derrota_skin").texture != null
 		or game.get("imagen_derrota_skin").visible
+		or game.get("lbl_derrota").visible
 	):
-		push_error("La animación superpuso section-fail sobre el fondo completo de la skin")
+		push_error("La animación de derrota debe ocultar las imágenes PASS/FAIL")
 		quit(1)
 		return
 
 	game.set("jugando", true)
+	game.call("_mostrar_evento_descanso", "fail")
+	var nota_transicion := Node2D.new()
+	nota_transicion.position = Vector2(100.0, 100.0)
+	game.get("contenedor_notas").add_child(nota_transicion)
 	game.call("_cambiar_vida", -100.0)
 	game.call("_pausar_juego")
 	if game.get("pausa_activa") or game.get("panel_pausa").visible:
@@ -72,16 +78,26 @@ func _ejecutar():
 		push_error("La partida no terminó al llegar a cero de vida")
 		quit(1)
 		return
-	if reproductor_musica.playing:
-		push_error("La música del mapa siguió reproduciéndose durante la derrota")
+	await create_timer(0.4).timeout
+	if not reproductor_musica.playing or reproductor_musica.pitch_scale >= 0.98:
+		push_error("La música no siguió reproduciéndose ralentizada durante la derrota")
 		quit(1)
 		return
-	if not game.get("panel_derrota").visible or game.get("panel_resultados").visible:
-		push_error("No se mostró la animación de derrota antes de los resultados")
+	if (
+		game.get("panel_derrota").visible
+		or game.get("imagen_derrota_skin").visible
+		or game.get("lbl_derrota").visible
+		or game.get("panel_resultados").visible
+	):
+		push_error("La derrota mostró un evento PASS/FAIL en lugar de la transición de notas")
 		quit(1)
 		return
-	if game.get("panel_derrota").scale.x <= 1.0 or game.get("panel_derrota").modulate.a >= 1.0:
-		push_error("La derrota no inició su transición visual de zoom y fundido")
+	if nota_transicion.position.y <= 100.0 or nota_transicion.modulate.a >= 1.0:
+		push_error("Las notas no cayeron y se desvanecieron durante la derrota")
+		quit(1)
+		return
+	if game.get("contenedor_evento_descanso").visible:
+		push_error("El evento PASS/FAIL de una pausa siguió visible durante la derrota")
 		quit(1)
 		return
 	if player.stream != sonido_skin:
@@ -93,7 +109,17 @@ func _ejecutar():
 		quit(1)
 		return
 
-	await create_timer(1.8).timeout
+	await create_timer(1.1).timeout
+	if not reproductor_musica.playing or game.get("panel_resultados").visible:
+		push_error("La transición dramática terminó antes de tiempo")
+		quit(1)
+		return
+	if reproductor_musica.pitch_scale >= 0.6:
+		push_error("La música no llegó a ralentizarse durante la transición")
+		quit(1)
+		return
+
+	await create_timer(0.5).timeout
 	if game.get("panel_derrota").visible or not game.get("panel_resultados").visible:
 		push_error("La animación de derrota no terminó mostrando los resultados")
 		quit(1)
